@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="机房手账" />
+  <title>机房巡检手账</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="stylesheet" href="/hig/tokens/hig-tokens.css" />
+  <link rel="stylesheet" href="/hig/styles/hig-base.css" />
+  <link rel="stylesheet" href="/hig/styles/hig-components.css" />
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <!-- Single-Slot Toast Region (In-place replacement, max 1 visible) -->
+  <div class="hig-toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Immediate Dark Capsule Tooltip for Collapsed Sidebar -->
+  <div class="hig-tooltip" id="sidebarTooltip" role="tooltip" aria-hidden="true"></div>
+
+  <!-- Viewport-Pinned Row Action Menu -->
+  <div class="hig-menu hig-menu-floating" id="rowActionMenu" role="menu" aria-label="日志更多操作"></div>
+
+  <!-- ==================== 1. Login View ==================== -->
+  <section class="jf-auth-wrap" id="authView" hidden>
+    <div class="hig-card jf-auth-card">
+      <div class="jf-auth-brand">
+        <span class="jf-brand-mark" aria-hidden="true">JF</span>
+        <div>
+          <h1 class="hig-page-title">机房巡检手账</h1>
+          <p class="hig-caption" style="margin: 2px 0 0;">请使用值班账号登录，提交日志将自动代入签名</p>
+        </div>
+      </div>
+
+      <form id="loginForm" novalidate>
+        <div class="hig-field">
+          <label class="hig-label" for="loginUsername">登录账号<span class="hig-required">*</span></label>
+          <input class="hig-input" id="loginUsername" name="username" type="text" autocomplete="username" placeholder="请输入账号（如 admin）" required />
+          <div class="hig-field-msg" id="loginUsernameMsg"></div>
+        </div>
+
+        <div class="hig-field">
+          <label class="hig-label" for="loginPassword">登录密码<span class="hig-required">*</span></label>
+          <input class="hig-input" id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required />
+          <div class="hig-field-msg" id="loginPasswordMsg"></div>
+        </div>
+
+        <div class="hig-field">
+          <label class="hig-control-label">
+            <input type="checkbox" class="hig-checkbox" id="loginRemember" checked />
+            <span>30 天免重复登录（推荐手机巡检开启）</span>
+          </label>
+          <div class="hig-field-msg" id="loginFormMsg"></div>
+        </div>
+
+        <div class="hig-actions">
+          <button type="submit" class="hig-btn" data-variant="primary" id="loginSubmitBtn">登录系统</button>
+          <button type="button" class="hig-btn" data-variant="ghost" id="loginThemeBtn">切换深浅色</button>
+        </div>
+      </form>
+    </div>
+  </section>
+
+  <!-- ==================== 2. Authenticated App Shell ==================== -->
+  <div class="hig-shell" id="appShell" hidden>
+    <!-- Desktop Sidebar -->
+    <aside class="hig-sidebar" id="sidebar" data-collapsed="false" aria-label="主导航">
+      <div class="hig-sidebar-brand">
+        <span class="jf-brand-mark jf-brand-mark-sm" aria-hidden="true">JF</span>
+        <span class="hig-nav-text">机房巡检手账</span>
+      </div>
+
+      <div class="hig-sidebar-group-label">巡检管理</div>
+      <a class="hig-nav-item" href="#journal" data-nav="journal" aria-current="page" data-tooltip="巡检手账">
+        <span class="hig-nav-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2.5" y="2" width="11" height="12" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 5.5H10.5M5.5 8.5H10.5M5.5 11.5H8.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </span>
+        <span class="hig-nav-text">巡检手账</span>
+      </a>
+      <a class="hig-nav-item" href="#create" data-nav="editor" data-tooltip="新增巡检">
+        <span class="hig-nav-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </span>
+        <span class="hig-nav-text">新增巡检</span>
+      </a>
+
+      <div class="hig-sidebar-group-label" id="adminNavGroupLabel" hidden>系统管理</div>
+      <a class="hig-nav-item" href="#users" data-nav="users" id="navUsersItem" data-tooltip="人员管理" hidden>
+        <span class="hig-nav-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="5.2" r="2.5" stroke="currentColor" stroke-width="1.4"/><path d="M3 13C3.5 10.6 5.5 9.2 8 9.2C10.5 9.2 12.5 10.6 13 13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </span>
+        <span class="hig-nav-text">人员管理</span>
+      </a>
+
+      <div class="jf-sidebar-spacer"></div>
+
+      <div class="jf-sidebar-footer">
+        <div class="jf-user-chip" id="sidebarUserChip">
+          <span class="jf-avatar" id="sidebarAvatar">管</span>
+          <div class="jf-user-meta">
+            <span class="jf-user-name" id="sidebarUserName">值班员</span>
+            <span class="hig-caption" id="sidebarUserRole">值班人员</span>
+          </div>
+        </div>
+        <button type="button" class="hig-nav-item" id="sidebarPwdBtn" data-tooltip="修改密码">
+          <span class="hig-nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="3" y="7" width="10" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7V5.2C5.5 3.7 6.6 2.5 8 2.5C9.4 2.5 10.5 3.7 10.5 5.2V7" stroke="currentColor" stroke-width="1.4"/></svg>
+          </span>
+          <span class="hig-nav-text">修改密码</span>
+        </button>
+        <button type="button" class="hig-nav-item" id="sidebarLogoutBtn" data-tooltip="退出登录">
+          <span class="hig-nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6.5 2.5H4C3.2 2.5 2.5 3.2 2.5 4V12C2.5 12.8 3.2 13.5 4 13.5H6.5M10.5 11L13.5 8L10.5 5M13.2 8H6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <span class="hig-nav-text">退出登录</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Shell Body -->
+    <div class="hig-shell-body">
+      <header class="hig-header hig-glass">
+        <div class="jf-header-left">
+          <button type="button" class="hig-btn hig-btn-icon jf-desktop-only" data-variant="ghost" data-size="sm" id="collapseSidebarBtn" aria-label="折叠侧边栏" title="折叠侧边栏">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M6 2.5V13.5" stroke="currentColor" stroke-width="1.4"/></svg>
+          </button>
+          <span class="jf-breadcrumb" id="headerBreadcrumb">巡检管理 / <strong>巡检手账</strong></span>
+        </div>
+        <div class="hig-actions">
+          <button type="button" class="hig-btn" data-variant="ghost" data-size="sm" id="themeToggleBtn" aria-label="切换深浅色主题">深色模式</button>
+          <button type="button" class="hig-btn jf-desktop-only" data-variant="primary" data-size="sm" id="headerNewLogBtn">新增巡检</button>
+        </div>
+      </header>
+
+      <main class="hig-main" id="mainContainer">
+        <!-- Default password warning banner -->
+        <div class="hig-banner jf-sticky-banner jf-no-print" data-variant="warning" id="mustChangePwdBanner" hidden>
+          <div>
+            <strong>安全提醒：</strong>您当前正在使用初始默认密码，请尽快修改以保障机房巡检数据安全。
+          </div>
+          <div class="hig-actions">
+            <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="bannerChangePwdBtn">修改密码</button>
+          </div>
+        </div>
+
+        <!-- ==================== View A: Journal / List ==================== -->
+        <section id="journalView">
+          <div class="jf-page-head">
+            <div>
+              <h1 class="hig-page-title">机房巡检手账</h1>
+              <p class="hig-caption" style="margin: 2px 0 0;">随日期演进记录机房环境、设备运行与现场影像，点击任意条目查看完整《机房日志》</p>
+            </div>
+            <div class="hig-actions">
+              <div class="hig-tabs-segmented" role="tablist" aria-label="视图切换" id="viewModeTabs">
+                <button type="button" role="tab" data-mode="journal" aria-selected="true">手账视图</button>
+                <button type="button" role="tab" data-mode="table" aria-selected="false">表格视图</button>
+              </div>
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="exportCsvBtn">导出 CSV</button>
+            </div>
+          </div>
+
+          <!-- KPI Strip -->
+          <div class="jf-kpi-grid" aria-label="巡检概览指标">
+            <div class="hig-card jf-kpi-card">
+              <span class="hig-caption">当前筛选记录</span>
+              <span class="jf-kpi-value hig-tabular-nums" id="kpiTotal">0</span>
+            </div>
+            <div class="hig-card jf-kpi-card">
+              <span class="hig-caption">含异常条目</span>
+              <span class="jf-kpi-value hig-tabular-nums" data-tone="destructive" id="kpiAbnormal">0</span>
+            </div>
+            <div class="hig-card jf-kpi-card">
+              <span class="hig-caption">现场照片数</span>
+              <span class="jf-kpi-value hig-tabular-nums" data-tone="accent" id="kpiPhotos">0</span>
+            </div>
+            <div class="hig-card jf-kpi-card">
+              <span class="hig-caption">今日已打卡</span>
+              <span class="jf-kpi-value hig-tabular-nums" data-tone="success" id="kpiToday">0</span>
+            </div>
+          </div>
+
+          <div class="hig-card">
+            <div class="hig-filter-bar">
+              <div class="hig-filter-group">
+                <input type="month" class="hig-input jf-filter-month hig-tabular-nums" id="filterMonth" aria-label="按月份筛选" />
+                <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="filterAllMonthsBtn">查看全部月份</button>
+                <select class="hig-select jf-filter-status" id="filterStatus" aria-label="按状态筛选">
+                  <option value="all">全部状态</option>
+                  <option value="normal">仅看正常</option>
+                  <option value="abnormal">仅看异常</option>
+                </select>
+                <input type="search" class="hig-input hig-filter-control" id="filterSearch" placeholder="搜索值班人、事件或日期" aria-label="搜索巡检日志" />
+              </div>
+              <div class="hig-actions">
+                <button type="button" class="hig-btn" data-variant="ghost" data-size="sm" id="resetFilterBtn">重置筛选</button>
+              </div>
+            </div>
+
+            <!-- Journal Card Timeline Container -->
+            <div class="jf-journal-list" id="journalListWrap"></div>
+
+            <!-- Fixed-Layout Table Container -->
+            <div class="hig-table-wrap" id="tableListWrap" hidden>
+              <table class="hig-table">
+                <thead>
+                  <tr>
+                    <th style="width: 148px;">巡检日期</th>
+                    <th style="width: 96px;">班次</th>
+                    <th style="width: 96px;">状态</th>
+                    <th style="width: 126px;">温湿度</th>
+                    <th style="width: 94px;">值班人</th>
+                    <th>重要事件 / 异常摘要</th>
+                    <th class="hig-col-num" style="width: 70px;">照片</th>
+                    <th style="width: 156px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="logsTableBody"></tbody>
+              </table>
+            </div>
+
+            <!-- Option A Balanced Pagination -->
+            <div class="hig-pagination" id="logsPagination">
+              <div class="hig-pagination-meta">
+                <span class="hig-tabular-nums" id="paginationTotalText">共 0 条记录</span>
+                <select class="hig-select hig-page-size-select" data-size="sm" id="pageSizeSelect" aria-label="每页显示条数">
+                  <option value="10">10 条 / 页</option>
+                  <option value="20" selected>20 条 / 页</option>
+                  <option value="50">50 条 / 页</option>
+                </select>
+              </div>
+              <div class="hig-pagination-pages" id="paginationPages" aria-label="页码导航"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== View B: Log Detail (Paper + Photos) ==================== -->
+        <section id="detailView" hidden>
+          <div class="jf-page-head jf-no-print">
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="detailBackBtn">返回手账</button>
+              <span class="hig-caption hig-tabular-nums" id="detailMetaId">日志详情</span>
+            </div>
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="primary" data-size="sm" id="detailEditBtn" hidden>编辑日志</button>
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="detailPrintBtn">打印纸质版</button>
+              <button type="button" class="hig-btn" data-variant="destructive" data-size="sm" id="detailDeleteBtn" hidden>删除日志</button>
+            </div>
+          </div>
+
+          <div class="hig-card jf-paper-sheet" id="detailPaperContainer"></div>
+        </section>
+
+        <!-- ==================== View C: Create / Edit Form ==================== -->
+        <section id="editorView" hidden>
+          <div class="jf-page-head">
+            <div>
+              <h1 class="hig-page-title" id="editorTitle">新增机房巡检日志</h1>
+              <p class="hig-caption" style="margin: 2px 0 0;">手机端支持一键全部正常、数字小键盘及现场拍照自动压缩上传</p>
+            </div>
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="setAllNormalBtn">一键全部正常</button>
+              <button type="button" class="hig-btn" data-variant="ghost" data-size="sm" id="editorBackBtn">返回手账</button>
+            </div>
+          </div>
+
+          <!-- Draft Restore Notice -->
+          <div class="hig-banner jf-sticky-banner" data-variant="accent" id="draftBanner" hidden>
+            <div>已发现未提交的本地巡检草稿，可直接恢复或清空重新填写。</div>
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="discardDraftBtn">清空草稿</button>
+            </div>
+          </div>
+
+          <!-- Same-Date Gentle Notice -->
+          <div class="hig-banner jf-sticky-banner" data-variant="warning" id="sameDateBanner" hidden>
+            <div id="sameDateBannerText"></div>
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="viewExistingDateLogBtn">查看已有记录</button>
+            </div>
+          </div>
+
+          <div class="hig-card">
+            <form id="inspectionForm" novalidate>
+              <!-- Section 0: Header Info -->
+              <div class="jf-form-section">
+                <div class="jf-form-section-head">
+                  <h2 class="hig-card-title">基础抬头信息</h2>
+                  <span class="hig-caption" id="formWeekdayLabel">星期自动计算</span>
+                </div>
+                <div class="jf-grid-3">
+                  <div class="hig-field">
+                    <label class="hig-label" for="fDate">巡检日期<span class="hig-required">*</span></label>
+                    <input class="hig-input hig-tabular-nums" id="fDate" name="inspection_date" type="date" required />
+                    <div class="hig-field-msg" id="fDateMsg"></div>
+                  </div>
+                  <div class="hig-field">
+                    <label class="hig-label" for="fTime">巡检时间<span class="hig-required">*</span></label>
+                    <input class="hig-input hig-tabular-nums" id="fTime" name="inspection_time" type="time" required />
+                    <div class="hig-field-msg"></div>
+                  </div>
+                  <div class="hig-field">
+                    <label class="hig-label" for="fShift">班次 / 场景</label>
+                    <select class="hig-select" id="fShift" name="shift_label">
+                      <option value="日常巡检">日常巡检</option>
+                      <option value="早班">早班</option>
+                      <option value="晚班">晚班</option>
+                      <option value="复检">复检</option>
+                      <option value="故障排查">故障排查</option>
+                    </select>
+                    <div class="hig-field-msg"></div>
+                  </div>
+                </div>
+
+                <div class="jf-grid-3">
+                  <div class="hig-field">
+                    <label class="hig-label" for="fWeather">天气</label>
+                    <input class="hig-input" id="fWeather" name="weather" type="text" placeholder="如：晴 / 多云 / 小雨" />
+                    <div class="hig-field-msg"></div>
+                  </div>
+                  <div class="hig-field">
+                    <label class="hig-label" for="fOutdoorTemp">室外温度 (℃)</label>
+                    <input class="hig-input hig-tabular-nums" id="fOutdoorTemp" name="outdoor_temp" type="text" inputmode="decimal" placeholder="如：18℃" />
+                    <div class="hig-field-msg"></div>
+                  </div>
+                  <div class="hig-field">
+                    <label class="hig-label" for="fDutyOfficer">值班人员签名<span class="hig-required">*</span></label>
+                    <input class="hig-input" id="fDutyOfficer" name="duty_officer" type="text" readonly />
+                    <div class="hig-field-msg" id="fDutyOfficerMsg">默认代入当前登录账号姓名</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Section 1: 机房环境 -->
+              <div class="jf-form-section">
+                <div class="jf-form-section-head">
+                  <h2 class="hig-card-title">一、机房环境</h2>
+                  <span class="hig-caption">温湿度、清洁、报警与电力抄表</span>
+                </div>
+
+                <div class="jf-grid-3">
+                  <div class="hig-field">
+                    <label class="hig-label" for="fEnvTemp">机房温度 (℃)</label>
+                    <input class="hig-input hig-tabular-nums" id="fEnvTemp" name="env_temp" type="text" inputmode="decimal" placeholder="如：22.5℃" />
+                    <div class="hig-field-msg"></div>
+                  </div>
+                  <div class="hig-field">
+                    <label class="hig-label" for="fEnvHumidity">机房湿度 (%)</label>
+                    <input class="hig-input hig-tabular-nums" id="fEnvHumidity" name="env_humidity" type="text" inputmode="decimal" placeholder="如：45%" />
+                    <div class="hig-field-msg"></div>
+                  </div>
+                  <div class="hig-field">
+                    <label class="hig-label" for="fEnvStateNote">环境状态备注</label>
+                    <input class="hig-input" id="fEnvStateNote" name="env_state_note" type="text" placeholder="可选备注" />
+                    <div class="hig-field-msg"></div>
+                  </div>
+                </div>
+
+                <div id="envChecksMount"></div>
+
+                <div class="jf-grid-2" style="padding-top: var(--hig-space-2);">
+                  <div class="jf-grid-3" style="grid-column: 1 / -1;">
+                    <div class="hig-field">
+                      <label class="hig-label" for="fVoltage">供电电压 (V)</label>
+                      <input class="hig-input hig-tabular-nums" id="fVoltage" name="power_voltage" type="text" inputmode="decimal" placeholder="如：220V" />
+                      <div class="hig-field-msg"></div>
+                    </div>
+                    <div class="hig-field">
+                      <label class="hig-label" for="fCurrent">供电电流 (A)</label>
+                      <input class="hig-input hig-tabular-nums" id="fCurrent" name="power_current" type="text" inputmode="decimal" placeholder="如：36.2A" />
+                      <div class="hig-field-msg"></div>
+                    </div>
+                    <div class="hig-field">
+                      <label class="hig-label" for="fMeter">电表值 (kWh)</label>
+                      <input class="hig-input hig-tabular-nums" id="fMeter" name="power_meter" type="text" inputmode="decimal" placeholder="如：12845.6" />
+                      <div class="hig-field-msg"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="hig-field">
+                  <label class="hig-label" for="fPowerNote">电力抄表备注</label>
+                  <input class="hig-input" id="fPowerNote" name="power_note" type="text" placeholder="电压/电流/电表异常说明（可选）" />
+                  <div class="hig-field-msg"></div>
+                </div>
+              </div>
+
+              <!-- Section 2: 保障设备运行情况 -->
+              <div class="jf-form-section">
+                <div class="jf-form-section-head">
+                  <h2 class="hig-card-title">二、保障设备运行情况</h2>
+                  <span class="hig-caption">空调、UPS、消防、配电箱、监控</span>
+                </div>
+                <div id="supportChecksMount"></div>
+              </div>
+
+              <!-- Section 3: 服务器运行情况 -->
+              <div class="jf-form-section">
+                <div class="jf-form-section-head">
+                  <h2 class="hig-card-title">三、服务器运行情况</h2>
+                </div>
+                <div id="serverChecksMount"></div>
+              </div>
+
+              <!-- Section 4: 存储设备运行情况 -->
+              <div class="jf-form-section">
+                <div class="jf-form-section-head">
+                  <h2 class="hig-card-title">四、存储设备运行情况</h2>
+                </div>
+                <div id="storageChecksMount"></div>
+              </div>
+
+              <!-- Section 5: 网络与安全系统运行情况 -->
+              <div class="jf-form-section">
+                <div class="jf-form-section-head">
+                  <h2 class="hig-card-title">五、网络与安全系统运行情况</h2>
+                </div>
+                <div id="networkChecksMount"></div>
+              </div>
+
+              <!-- Section 6: 重要事件记载 -->
+              <div class="jf-form-section">
+                <div class="jf-form-section-head">
+                  <h2 class="hig-card-title">六、重要事件记载</h2>
+                </div>
+                <div class="hig-field">
+                  <label class="hig-label" for="fEvents">事件详情与交接说明</label>
+                  <textarea class="hig-textarea" id="fEvents" name="important_events" rows="4" placeholder="记录设备上下架、告警处理、施工人员进出或需交接事项..."></textarea>
+                  <div class="hig-field-msg"></div>
+                </div>
+              </div>
+
+              <!-- Section 7: 现场照片 -->
+              <div class="jf-form-section">
+                <div class="jf-form-section-head">
+                  <h2 class="hig-card-title">七、巡检现场照片</h2>
+                  <span class="hig-caption hig-tabular-nums" id="photoCountHint">已选 0 / 12 张</span>
+                </div>
+
+                <div class="jf-upload-actions">
+                  <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden />
+                  <input type="file" id="galleryInput" accept="image/*" multiple hidden />
+                  <button type="button" class="hig-btn" data-variant="secondary" id="takePhotoBtn">现场拍照</button>
+                  <button type="button" class="hig-btn" data-variant="secondary" id="pickGalleryBtn">相册多选</button>
+                  <span class="hig-caption">自动压缩至高清轻量体积，支持每张补充简短说明</span>
+                </div>
+
+                <div class="jf-photo-grid" id="editorPhotoGrid"></div>
+              </div>
+
+              <!-- Left-Aligned Form Footer -->
+              <div class="hig-actions" style="margin-top: var(--hig-space-4);">
+                <button type="submit" class="hig-btn" data-variant="primary" id="saveLogBtn">保存日志</button>
+                <button type="button" class="hig-btn" data-variant="secondary" id="cancelEditorBtn">取消</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- ==================== View D: Users Admin (Admin Only) ==================== -->
+        <section id="usersView" hidden>
+          <div class="jf-page-head">
+            <div>
+              <h1 class="hig-page-title">人员与账号管理</h1>
+              <p class="hig-caption" style="margin: 2px 0 0;">关闭公开注册，由管理员统一创建值班人员账号；停用账号会立即撤销其登录会话</p>
+            </div>
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="primary" data-size="sm" id="openCreateUserBtn">新增人员</button>
+            </div>
+          </div>
+
+          <div class="hig-card">
+            <div class="hig-table-wrap">
+              <table class="hig-table">
+                <thead>
+                  <tr>
+                    <th style="width: 140px;">登录账号</th>
+                    <th>值班人姓名</th>
+                    <th style="width: 112px;">角色</th>
+                    <th style="width: 96px;">状态</th>
+                    <th style="width: 168px;">创建时间</th>
+                    <th style="width: 210px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="usersTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Tab Navigation (< 768px) -->
+    <nav class="jf-mobile-nav hig-glass" aria-label="移动端主导航">
+      <button type="button" class="jf-mobile-tab" data-mobile-nav="journal" aria-current="page">
+        <svg width="18" height="18" viewBox="0 0 16 16" fill="none"><rect x="2.5" y="2" width="11" height="12" rx="2" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 5.5H10.5M5.5 8.5H10.5M5.5 11.5H8.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <span>巡检手账</span>
+      </button>
+      <button type="button" class="jf-mobile-tab jf-mobile-tab-primary" data-mobile-nav="editor">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span>记一笔</span>
+      </button>
+      <button type="button" class="jf-mobile-tab" id="mobileAccountBtn">
+        <svg width="18" height="18" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="5.2" r="2.5" stroke="currentColor" stroke-width="1.4"/><path d="M3 13C3.5 10.6 5.5 9.2 8 9.2C10.5 9.2 12.5 10.6 13 13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        <span id="mobileAccountLabel">我的账号</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== Modal 1: Plan B Destructive Delete ==================== -->
+  <div class="hig-backdrop" id="deleteConfirmBackdrop" data-state="closed" hidden>
+    <div class="hig-modal" data-size="alert" data-variant="alert-destructive" role="alertdialog" aria-modal="true" aria-labelledby="deleteModalTitle">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="deleteModalTitle">删除巡检日志</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-close-modal="deleteConfirmBackdrop" aria-label="关闭弹窗">✕</button>
+      </div>
+      <div class="hig-dialog-body">
+        <p class="hig-body" id="deleteModalDesc" style="margin: 0;">确定要永久删除该条巡检日志及其关联的所有现场照片吗？此操作无法撤销。</p>
+      </div>
+      <div class="hig-dialog-footer">
+        <button type="button" class="hig-btn" data-variant="secondary" id="deleteCancelBtn" data-close-modal="deleteConfirmBackdrop">取消</button>
+        <button type="button" class="hig-btn" data-variant="destructive" id="deleteConfirmBtn">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Modal 2: Change Password ==================== -->
+  <div class="hig-backdrop" id="passwordModalBackdrop" data-state="closed" hidden>
+    <div class="hig-modal" data-size="sm" role="dialog" aria-modal="true" aria-labelledby="pwdModalTitle">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="pwdModalTitle">修改登录密码</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-close-modal="passwordModalBackdrop" aria-label="关闭弹窗">✕</button>
+      </div>
+      <form id="passwordForm" novalidate>
+        <div class="hig-dialog-body">
+          <div class="hig-field">
+            <label class="hig-label" for="pwdCurrent">当前密码<span class="hig-required">*</span></label>
+            <input class="hig-input" id="pwdCurrent" type="password" autocomplete="current-password" required />
+            <div class="hig-field-msg" id="pwdCurrentMsg"></div>
+          </div>
+          <div class="hig-field">
+            <label class="hig-label" for="pwdNew">新密码<span class="hig-required">*</span></label>
+            <input class="hig-input" id="pwdNew" type="password" autocomplete="new-password" placeholder="至少 6 位字符" required />
+            <div class="hig-field-msg" id="pwdNewMsg"></div>
+          </div>
+          <div class="hig-field">
+            <label class="hig-label" for="pwdConfirm">再次输入新密码<span class="hig-required">*</span></label>
+            <input class="hig-input" id="pwdConfirm" type="password" autocomplete="new-password" required />
+            <div class="hig-field-msg" id="pwdConfirmMsg"></div>
+          </div>
+        </div>
+        <div class="hig-dialog-footer">
+          <button type="submit" class="hig-btn" data-variant="primary" id="pwdSaveBtn">保存密码</button>
+          <button type="button" class="hig-btn" data-variant="secondary" data-close-modal="passwordModalBackdrop">取消</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== Modal 3: Create / Edit User (Admin) ==================== -->
+  <div class="hig-backdrop" id="userModalBackdrop" data-state="closed" hidden>
+    <div class="hig-modal" data-size="sm" role="dialog" aria-modal="true" aria-labelledby="userModalTitle">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="userModalTitle">新增值班人员</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-close-modal="userModalBackdrop" aria-label="关闭弹窗">✕</button>
+      </div>
+      <form id="userForm" novalidate>
+        <div class="hig-dialog-body">
+          <div class="hig-field" id="userUsernameField">
+            <label class="hig-label" for="uUsername">登录账号<span class="hig-required">*</span></label>
+            <input class="hig-input" id="uUsername" type="text" placeholder="3-32 位字母/数字/下划线" required />
+            <div class="hig-field-msg" id="uUsernameMsg"></div>
+          </div>
+          <div class="hig-field">
+            <label class="hig-label" for="uDisplayName">值班人姓名<span class="hig-required">*</span></label>
+            <input class="hig-input" id="uDisplayName" type="text" placeholder="提交巡检日志时自动代入此姓名" required />
+            <div class="hig-field-msg" id="uDisplayNameMsg"></div>
+          </div>
+          <div class="hig-field" id="userPasswordField">
+            <label class="hig-label" for="uPassword">初始密码<span class="hig-required">*</span></label>
+            <input class="hig-input" id="uPassword" type="password" placeholder="至少 6 位字符" required />
+            <div class="hig-field-msg" id="uPasswordMsg"></div>
+          </div>
+          <div class="hig-field">
+            <label class="hig-label" for="uRole">账号角色</label>
+            <select class="hig-select" id="uRole">
+              <option value="inspector">值班人员（仅编辑本人日志）</option>
+              <option value="admin">管理员（管理全部日志与人员）</option>
+            </select>
+            <div class="hig-field-msg"></div>
+          </div>
+        </div>
+        <div class="hig-dialog-footer">
+          <button type="submit" class="hig-btn" data-variant="primary" id="userSaveBtn">创建账号</button>
+          <button type="button" class="hig-btn" data-variant="secondary" data-close-modal="userModalBackdrop">取消</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== Modal 4: Reset User Password (Admin) ==================== -->
+  <div class="hig-backdrop" id="resetPwdBackdrop" data-state="closed" hidden>
+    <div class="hig-modal" data-size="sm" role="dialog" aria-modal="true" aria-labelledby="resetPwdTitle">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="resetPwdTitle">重置用户密码</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-close-modal="resetPwdBackdrop" aria-label="关闭弹窗">✕</button>
+      </div>
+      <form id="resetPwdForm" novalidate>
+        <div class="hig-dialog-body">
+          <p class="hig-caption" id="resetPwdTargetHint" style="margin: 0 0 var(--hig-space-3);"></p>
+          <div class="hig-field">
+            <label class="hig-label" for="resetNewPwd">新密码<span class="hig-required">*</span></label>
+            <input class="hig-input" id="resetNewPwd" type="password" placeholder="至少 6 位字符" required />
+            <div class="hig-field-msg" id="resetNewPwdMsg"></div>
+          </div>
+        </div>
+        <div class="hig-dialog-footer">
+          <button type="submit" class="hig-btn" data-variant="primary" id="resetPwdSaveBtn">重置密码</button>
+          <button type="button" class="hig-btn" data-variant="secondary" data-close-modal="resetPwdBackdrop">取消</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== Modal 5: Mobile Account Drawer ==================== -->
+  <div class="hig-backdrop hig-backdrop-drawer" id="mobileAccountBackdrop" data-state="closed" hidden>
+    <div class="hig-drawer" data-size="sm" role="dialog" aria-modal="true" aria-labelledby="mobileAccountTitle">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="mobileAccountTitle">当前账号</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-close-modal="mobileAccountBackdrop" aria-label="关闭抽屉">✕</button>
+      </div>
+      <div class="hig-dialog-body">
+        <div class="hig-card-subtle" style="margin-bottom: var(--hig-space-4);">
+          <div class="jf-user-name" id="drawerUserName">值班员</div>
+          <div class="hig-caption" id="drawerUserMeta" style="margin-top: 4px;"></div>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: var(--hig-space-2);">
+          <button type="button" class="hig-btn" data-variant="secondary" id="drawerUsersBtn" hidden>人员与账号管理</button>
+          <button type="button" class="hig-btn" data-variant="secondary" id="drawerPwdBtn">修改登录密码</button>
+          <button type="button" class="hig-btn" data-variant="destructive" id="drawerLogoutBtn">退出登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Modal 6: Fullscreen Photo Lightbox ==================== -->
+  <div class="hig-backdrop" id="lightboxBackdrop" data-state="closed" hidden>
+    <div class="hig-modal jf-lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
+      <div class="hig-dialog-header">
+        <h2 class="hig-card-title hig-tabular-nums" id="lightboxTitle">现场照片 1 / 1</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-close-modal="lightboxBackdrop" aria-label="关闭大图">✕</button>
+      </div>
+      <div class="hig-dialog-body">
+        <div class="jf-lightbox-stage" id="lightboxStage">
+          <img id="lightboxImg" src="" alt="巡检现场照片" />
+        </div>
+        <p class="hig-body" id="lightboxCaption" style="margin: var(--hig-space-3) 0 0; color: var(--hig-text-secondary);"></p>
+      </div>
+      <div class="hig-dialog-footer">
+        <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="lightboxPrevBtn">上一张</button>
+        <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="lightboxNextBtn">下一张</button>
+        <a class="hig-btn" data-variant="ghost" data-size="sm" id="lightboxDownloadLink" target="_blank" rel="noopener">查看原图</a>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

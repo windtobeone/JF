@@ -1,0 +1,840 @@
+"""FastAPI application entry point for JF Server Room Inspection Logbook."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend import config
+from backend.database import db_session, init_db, now_iso, now_utc_iso
+from backend.schemas import (
+    LogDetailOut,
+    LogPayload,
+    LoginRequest,
+    PasswordChangeRequest,
+    PhotoCaptionUpdate,
+    UserCreateRequest,
+    UserOut,
+    UserResetPasswordRequest,
+    UserUpdateRequest,
+)
+from backend.security import (
+    generate_session_token,
+    hash_password,
+    hash_session_token,
+    login_rate_limiter,
+    verify_password,
+)
+from backend.services.image_service import (
+    delete_stored_files,
+    resolve_upload_file,
+    validate_and_store_image,
+)
+from backend.services.inspection_service import (
+    compute_weekday,
+    evaluate_abnormals,
+    format_photo_out,
+    generate_logs_csv,
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title=config.APP_TITLE, version=config.APP_VERSION, lifespan=lifespan)
+
+
+# ---------------------------------------------------------------------------
+# Helpers & Auth Dependencies
+# ---------------------------------------------------------------------------
+
+def row_to_user_out(row: sqlite3.Row) -> UserOut:
+    return UserOut(
+        id=row["id"],
+        username=row["username"],
+        display_name=row["display_name"],
+        role=row["role"],
+        is_active=bool(row["is_active"]),
+        must_change_password=bool(row["must_change_password"]),
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def set_session_cookie(response: Response, raw_token: str, days: int) -> None:
+    response.set_cookie(
+        key=config.SESSION_COOKIE_NAME,
+        value=raw_token,
+        max_age=days * 86400,
+        httponly=True,
+        samesite="lax",
+        secure=config.COOKIE_SECURE,
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=config.SESSION_COOKIE_NAME,
+        httponly=True,
+        samesite="lax",
+        secure=config.COOKIE_SECURE,
+        path="/",
+    )
+
+
+def get_current_user(request: Request) -> sqlite3.Row:
+    raw_token = request.cookies.get(config.SESSION_COOKIE_NAME)
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录系统")
+    token_hash = hash_session_token(raw_token)
+    now_utc = now_utc_iso()
+    with db_session() as conn:
+        row = conn.execute(
+            """
+            SELECT u.*
+            FROM sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1
+            """,
+            (token_hash, now_utc),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录状态已失效，请重新登录")
+        return row
+
+
+def require_admin(current_user: sqlite3.Row = Depends(get_current_user)) -> sqlite3.Row:
+    if current_user["role"] != "admin":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅管理员可执行此操作")
+    return current_user
+
+
+def can_modify_log(log_row: sqlite3.Row, user: sqlite3.Row) -> bool:
+    return user["role"] == "admin" or log_row["created_by"] == user["id"]
+
+
+def build_log_detail(conn: sqlite3.Connection, log_id: int, current_user: sqlite3.Row) -> dict[str, Any]:
+    row = conn.execute(
+        """
+        SELECT l.*, u.username AS author_username, u.display_name AS author_name
+        FROM inspection_logs l
+        JOIN users u ON u.id = l.created_by
+        WHERE l.id = ?
+        """,
+        (log_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="巡检日志不存在")
+    photos = conn.execute(
+        "SELECT * FROM inspection_photos WHERE log_id = ? ORDER BY sort_order ASC, id ASC",
+        (log_id,),
+    ).fetchall()
+    _, abnormal_items = evaluate_abnormals(row)
+    editable = can_modify_log(row, current_user)
+    data = dict(row)
+    data["abnormal_items"] = abnormal_items
+    data["can_edit"] = editable
+    data["can_delete"] = editable
+    data["photos"] = [format_photo_out(p) for p in photos]
+    return data
+
+
+# ---------------------------------------------------------------------------
+# Health & Auth Routes
+# ---------------------------------------------------------------------------
+
+@app.get("/api/health")
+def health_check():
+    return {"status": "ok", "version": config.APP_VERSION}
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, request: Request, response: Response):
+    username = payload.username.strip()
+    client_ip = request.client.host if request.client else "unknown"
+    rate_key = f"{client_ip}:{username.lower()}"
+
+    if login_rate_limiter.is_limited(rate_key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="登录尝试过于频繁，请 5 分钟后再试",
+        )
+
+    with db_session() as conn:
+        user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+        if not user or not verify_password(payload.password, user["password_hash"]):
+            login_rate_limiter.record_failure(rate_key)
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号或密码错误")
+        if not user["is_active"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="该账号已被停用，请联系管理员")
+
+        login_rate_limiter.clear(rate_key)
+        ttl_days = config.SESSION_REMEMBER_DAYS if payload.remember_me else config.SESSION_TTL_DAYS
+        raw_token, token_hash = generate_session_token()
+        expires_at = (datetime.now(timezone.utc) + timedelta(days=ttl_days)).isoformat(timespec="seconds")
+        ua = (request.headers.get("user-agent") or "")[:200]
+
+        # Opportunistically clean expired sessions
+        conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now_utc_iso(),))
+        conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, expires_at, created_at, user_agent) VALUES (?, ?, ?, ?, ?)",
+            (token_hash, user["id"], expires_at, now_utc_iso(), ua),
+        )
+
+    set_session_cookie(response, raw_token, ttl_days)
+    return {"user": row_to_user_out(user)}
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response):
+    raw_token = request.cookies.get(config.SESSION_COOKIE_NAME)
+    if raw_token:
+        with db_session() as conn:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (hash_session_token(raw_token),))
+    clear_session_cookie(response)
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def get_me(current_user: sqlite3.Row = Depends(get_current_user)):
+    return {"user": row_to_user_out(current_user)}
+
+
+@app.put("/api/auth/password")
+def change_password(
+    payload: PasswordChangeRequest,
+    request: Request,
+    response: Response,
+    current_user: sqlite3.Row = Depends(get_current_user),
+):
+    if not verify_password(payload.current_password, current_user["password_hash"]):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="当前密码不正确")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="新密码不能与当前密码相同")
+
+    ts = now_iso()
+    new_hash = hash_password(payload.new_password)
+    raw_token, token_hash = generate_session_token()
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=config.SESSION_TTL_DAYS)).isoformat(timespec="seconds")
+    ua = (request.headers.get("user-agent") or "")[:200]
+
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?",
+            (new_hash, ts, current_user["id"]),
+        )
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (current_user["id"],))
+        conn.execute(
+            "INSERT INTO sessions (token_hash, user_id, expires_at, created_at, user_agent) VALUES (?, ?, ?, ?, ?)",
+            (token_hash, current_user["id"], expires_at, now_utc_iso(), ua),
+        )
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (current_user["id"],)).fetchone()
+
+    set_session_cookie(response, raw_token, config.SESSION_TTL_DAYS)
+    return {"user": row_to_user_out(updated)}
+
+
+# ---------------------------------------------------------------------------
+# User Management Routes (Admin Only)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/users")
+def list_users(_admin: sqlite3.Row = Depends(require_admin)):
+    with db_session() as conn:
+        rows = conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()
+    items = [row_to_user_out(r) for r in rows]
+    return {"items": items, "total": len(items)}
+
+
+@app.post("/api/users", status_code=status.HTTP_201_CREATED)
+def create_user(payload: UserCreateRequest, _admin: sqlite3.Row = Depends(require_admin)):
+    ts = now_iso()
+    with db_session() as conn:
+        existing = conn.execute("SELECT id FROM users WHERE lower(username) = lower(?)", (payload.username,)).fetchone()
+        if existing:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该登录账号已存在")
+        cur = conn.execute(
+            """
+            INSERT INTO users (
+                username, display_name, password_hash, role,
+                is_active, must_change_password, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 1, 0, ?, ?)
+            """,
+            (
+                payload.username,
+                payload.display_name,
+                hash_password(payload.password),
+                payload.role,
+                ts,
+                ts,
+            ),
+        )
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return row_to_user_out(row)
+
+
+@app.patch("/api/users/{user_id}")
+def update_user(
+    user_id: int,
+    payload: UserUpdateRequest,
+    admin: sqlite3.Row = Depends(require_admin),
+):
+    with db_session() as conn:
+        target = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not target:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
+
+        new_name = payload.display_name if payload.display_name is not None else target["display_name"]
+        new_role = payload.role if payload.role is not None else target["role"]
+        new_active = payload.is_active if payload.is_active is not None else bool(target["is_active"])
+
+        if user_id == admin["id"] and not new_active:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不能停用当前登录的管理员账号")
+
+        # Prevent removing the last active admin
+        if target["role"] == "admin" and bool(target["is_active"]) and (new_role != "admin" or not new_active):
+            other_admins = conn.execute(
+                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?",
+                (user_id,),
+            ).fetchone()[0]
+            if other_admins == 0:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="系统至少需要保留一名启用状态的管理员")
+
+        conn.execute(
+            "UPDATE users SET display_name = ?, role = ?, is_active = ?, updated_at = ? WHERE id = ?",
+            (new_name, new_role, 1 if new_active else 0, now_iso(), user_id),
+        )
+        if not new_active:
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        updated = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return row_to_user_out(updated)
+
+
+@app.post("/api/users/{user_id}/reset-password")
+def reset_user_password(
+    user_id: int,
+    payload: UserResetPasswordRequest,
+    _admin: sqlite3.Row = Depends(require_admin),
+):
+    with db_session() as conn:
+        target = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not target:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
+        conn.execute(
+            "UPDATE users SET password_hash = ?, must_change_password = 1, updated_at = ? WHERE id = ?",
+            (hash_password(payload.new_password), now_iso(), user_id),
+        )
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Inspection Logs Routes
+# ---------------------------------------------------------------------------
+
+def build_log_filter_sql(
+    month: str | None,
+    date: str | None,
+    status_filter: str,
+    q: str | None,
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if date:
+        clauses.append("l.inspection_date = ?")
+        params.append(date.strip())
+    elif month:
+        clauses.append("l.inspection_date LIKE ?")
+        params.append(f"{month.strip()}-%")
+    if status_filter == "normal":
+        clauses.append("l.abnormal_count = 0")
+    elif status_filter == "abnormal":
+        clauses.append("l.abnormal_count > 0")
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        clauses.append(
+            "(l.duty_officer LIKE ? OR l.important_events LIKE ? OR l.shift_label LIKE ? "
+            "OR l.weather LIKE ? OR u.display_name LIKE ? OR l.inspection_date LIKE ?)"
+        )
+        params.extend([like, like, like, like, like, like])
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where_sql, params
+
+
+@app.get("/api/logs/check-date")
+def check_date_logs(
+    date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    _current_user: sqlite3.Row = Depends(get_current_user),
+):
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, inspection_time, shift_label, duty_officer, abnormal_count
+            FROM inspection_logs
+            WHERE inspection_date = ?
+            ORDER BY inspection_time DESC, id DESC
+            """,
+            (date,),
+        ).fetchall()
+    return {
+        "date": date,
+        "count": len(rows),
+        "logs": [dict(r) for r in rows],
+    }
+
+
+@app.get("/api/logs/export.csv")
+def export_logs_csv(
+    month: str | None = Query(default=None),
+    status_filter: str = Query(default="all", alias="status", pattern=r"^(all|normal|abnormal)$"),
+    q: str | None = Query(default=None),
+    _current_user: sqlite3.Row = Depends(get_current_user),
+):
+    where_sql, params = build_log_filter_sql(month, None, status_filter, q)
+    with db_session() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT l.*, u.username AS author_username,
+                   (SELECT COUNT(*) FROM inspection_photos p WHERE p.log_id = l.id) AS photo_count
+            FROM inspection_logs l
+            JOIN users u ON u.id = l.created_by
+            {where_sql}
+            ORDER BY l.inspection_date DESC, l.inspection_time DESC, l.id DESC
+            """,
+            params,
+        ).fetchall()
+
+    csv_text = generate_logs_csv(rows)
+    suffix = month if month else "all"
+    filename = f"jf_inspection_logs_{suffix}.csv"
+    return PlainTextResponse(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/logs")
+def list_logs(
+    month: str | None = Query(default=None),
+    date: str | None = Query(default=None),
+    status_filter: str = Query(default="all", alias="status", pattern=r"^(all|normal|abnormal)$"),
+    q: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    current_user: sqlite3.Row = Depends(get_current_user),
+):
+    where_sql, params = build_log_filter_sql(month, date, status_filter, q)
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    offset = (page - 1) * page_size
+
+    with db_session() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM inspection_logs l JOIN users u ON u.id = l.created_by {where_sql}",
+            params,
+        ).fetchone()[0]
+
+        summary_row = conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS total_count,
+                COALESCE(SUM(CASE WHEN l.abnormal_count > 0 THEN 1 ELSE 0 END), 0) AS abnormal_count,
+                COALESCE(SUM((SELECT COUNT(*) FROM inspection_photos p WHERE p.log_id = l.id)), 0) AS photo_count
+            FROM inspection_logs l
+            JOIN users u ON u.id = l.created_by
+            {where_sql}
+            """,
+            params,
+        ).fetchone()
+
+        today_count = conn.execute(
+            "SELECT COUNT(*) FROM inspection_logs WHERE inspection_date = ?",
+            (today_str,),
+        ).fetchone()[0]
+
+        rows = conn.execute(
+            f"""
+            SELECT l.*, u.username AS author_username, u.display_name AS author_name
+            FROM inspection_logs l
+            JOIN users u ON u.id = l.created_by
+            {where_sql}
+            ORDER BY l.inspection_date DESC, l.inspection_time DESC, l.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, page_size, offset],
+        ).fetchall()
+
+        log_ids = [r["id"] for r in rows]
+        photos_by_log: dict[int, list[sqlite3.Row]] = {lid: [] for lid in log_ids}
+        if log_ids:
+            placeholders = ",".join("?" for _ in log_ids)
+            p_rows = conn.execute(
+                f"""
+                SELECT id, log_id, caption
+                FROM inspection_photos
+                WHERE log_id IN ({placeholders})
+                ORDER BY sort_order ASC, id ASC
+                """,
+                log_ids,
+            ).fetchall()
+            for pr in p_rows:
+                photos_by_log[pr["log_id"]].append(pr)
+
+    items = []
+    for r in rows:
+        _, abnormal_items = evaluate_abnormals(r)
+        p_list = photos_by_log.get(r["id"], [])
+        editable = can_modify_log(r, current_user)
+        items.append(
+            {
+                "id": r["id"],
+                "inspection_date": r["inspection_date"],
+                "inspection_time": r["inspection_time"],
+                "shift_label": r["shift_label"],
+                "weekday": r["weekday"],
+                "weather": r["weather"],
+                "outdoor_temp": r["outdoor_temp"],
+                "env_temp": r["env_temp"],
+                "env_humidity": r["env_humidity"],
+                "power_meter": r["power_meter"],
+                "important_events": r["important_events"],
+                "duty_officer": r["duty_officer"],
+                "abnormal_count": r["abnormal_count"],
+                "abnormal_items": abnormal_items,
+                "photo_count": len(p_list),
+                "preview_photos": [
+                    {"id": p["id"], "thumb_url": f"/api/photos/{p['id']}/thumb", "caption": p["caption"]}
+                    for p in p_list[:3]
+                ],
+                "created_by": r["created_by"],
+                "author_username": r["author_username"],
+                "author_name": r["author_name"],
+                "can_edit": editable,
+                "can_delete": editable,
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+        )
+
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "summary": {
+            "total_count": summary_row["total_count"],
+            "abnormal_count": summary_row["abnormal_count"],
+            "photo_count": summary_row["photo_count"],
+            "today_count": today_count,
+        },
+    }
+
+
+LOG_DATA_FIELDS = [
+    "inspection_date",
+    "inspection_time",
+    "shift_label",
+    "weather",
+    "outdoor_temp",
+    "env_temp",
+    "env_humidity",
+    "env_state_note",
+    "env_clean",
+    "env_clean_note",
+    "env_alarm",
+    "env_alarm_note",
+    "power_voltage",
+    "power_current",
+    "power_meter",
+    "power_note",
+    "ac_status",
+    "ac_note",
+    "ups_status",
+    "ups_note",
+    "fire_status",
+    "fire_note",
+    "pdu_status",
+    "pdu_note",
+    "monitor_status",
+    "monitor_note",
+    "server_status",
+    "server_status_note",
+    "server_clean",
+    "server_clean_note",
+    "server_alarm",
+    "server_alarm_note",
+    "storage_status",
+    "storage_status_note",
+    "storage_clean",
+    "storage_clean_note",
+    "storage_alarm",
+    "storage_alarm_note",
+    "network_status",
+    "network_status_note",
+    "network_clean",
+    "network_clean_note",
+    "network_alarm",
+    "network_alarm_note",
+    "important_events",
+]
+
+
+@app.post("/api/logs", status_code=status.HTTP_201_CREATED, response_model=LogDetailOut)
+def create_log(payload: LogPayload, current_user: sqlite3.Row = Depends(get_current_user)):
+    data = payload.model_dump()
+    # Default duty officer from logged-in account display_name; inspectors always bind to their own signature
+    if current_user["role"] == "admin" and payload.duty_officer and payload.duty_officer.strip():
+        duty_officer = payload.duty_officer.strip()
+    else:
+        duty_officer = current_user["display_name"]
+
+    weekday = compute_weekday(payload.inspection_date)
+    abnormal_count, _ = evaluate_abnormals(data)
+    ts = now_iso()
+
+    cols = [*LOG_DATA_FIELDS, "weekday", "duty_officer", "abnormal_count", "created_by", "updated_by", "created_at", "updated_at"]
+    values = [*(data[f] for f in LOG_DATA_FIELDS), weekday, duty_officer, abnormal_count, current_user["id"], current_user["id"], ts, ts]
+    placeholders = ",".join("?" for _ in cols)
+
+    with db_session() as conn:
+        cur = conn.execute(f"INSERT INTO inspection_logs ({','.join(cols)}) VALUES ({placeholders})", values)
+        return build_log_detail(conn, cur.lastrowid, current_user)
+
+
+@app.get("/api/logs/{log_id}", response_model=LogDetailOut)
+def get_log_detail(log_id: int, current_user: sqlite3.Row = Depends(get_current_user)):
+    with db_session() as conn:
+        return build_log_detail(conn, log_id, current_user)
+
+
+@app.put("/api/logs/{log_id}", response_model=LogDetailOut)
+def update_log(log_id: int, payload: LogPayload, current_user: sqlite3.Row = Depends(get_current_user)):
+    with db_session() as conn:
+        existing = conn.execute("SELECT * FROM inspection_logs WHERE id = ?", (log_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="巡检日志不存在")
+        if not can_modify_log(existing, current_user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅日志创建人或管理员可编辑")
+
+        data = payload.model_dump()
+        if current_user["role"] == "admin" and payload.duty_officer and payload.duty_officer.strip():
+            duty_officer = payload.duty_officer.strip()
+        else:
+            duty_officer = existing["duty_officer"]
+
+        weekday = compute_weekday(payload.inspection_date)
+        abnormal_count, _ = evaluate_abnormals(data)
+        ts = now_iso()
+
+        set_cols = [*LOG_DATA_FIELDS, "weekday", "duty_officer", "abnormal_count", "updated_by", "updated_at"]
+        set_clause = ", ".join(f"{c} = ?" for c in set_cols)
+        values = [*(data[f] for f in LOG_DATA_FIELDS), weekday, duty_officer, abnormal_count, current_user["id"], ts, log_id]
+
+        conn.execute(f"UPDATE inspection_logs SET {set_clause} WHERE id = ?", values)
+        return build_log_detail(conn, log_id, current_user)
+
+
+@app.delete("/api/logs/{log_id}")
+def delete_log(log_id: int, current_user: sqlite3.Row = Depends(get_current_user)):
+    files_to_remove: list[tuple[str, str]] = []
+    with db_session() as conn:
+        existing = conn.execute("SELECT * FROM inspection_logs WHERE id = ?", (log_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="巡检日志不存在")
+        if not can_modify_log(existing, current_user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅日志创建人或管理员可删除")
+
+        photos = conn.execute("SELECT file_path, thumb_path FROM inspection_photos WHERE log_id = ?", (log_id,)).fetchall()
+        files_to_remove = [(p["file_path"], p["thumb_path"]) for p in photos]
+        conn.execute("DELETE FROM inspection_logs WHERE id = ?", (log_id,))
+
+    for file_path, thumb_path in files_to_remove:
+        delete_stored_files(file_path, thumb_path)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Photo Upload & Authenticated Media Routes
+# ---------------------------------------------------------------------------
+
+@app.post("/api/logs/{log_id}/photos", status_code=status.HTTP_201_CREATED)
+async def upload_photos(
+    log_id: int,
+    files: list[UploadFile] = File(...),
+    captions: list[str] | None = Form(default=None),
+    current_user: sqlite3.Row = Depends(get_current_user),
+):
+    if not files:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请选择至少一张图片")
+
+    with db_session() as conn:
+        log_row = conn.execute("SELECT * FROM inspection_logs WHERE id = ?", (log_id,)).fetchone()
+        if not log_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="巡检日志不存在")
+        if not can_modify_log(log_row, current_user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅日志创建人或管理员可上传照片")
+        existing_count = conn.execute("SELECT COUNT(*) FROM inspection_photos WHERE log_id = ?", (log_id,)).fetchone()[0]
+        if existing_count + len(files) > config.MAX_PHOTOS_PER_LOG:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"单篇日志最多保存 {config.MAX_PHOTOS_PER_LOG} 张照片（当前已有 {existing_count} 张）",
+            )
+        inspection_date = log_row["inspection_date"]
+
+    stored_items: list[dict[str, Any]] = []
+    try:
+        for idx, upload in enumerate(files):
+            raw_bytes = await upload.read()
+            info = validate_and_store_image(raw_bytes, upload.filename or "photo.jpg", inspection_date)
+            caption = ""
+            if captions and idx < len(captions):
+                caption = (captions[idx] or "").strip()[:200]
+            info["caption"] = caption
+            stored_items.append(info)
+    except Exception:
+        for item in stored_items:
+            delete_stored_files(item["file_path"], item["thumb_path"])
+        raise
+
+    created_photos: list[dict[str, Any]] = []
+    ts = now_iso()
+    with db_session() as conn:
+        max_order = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), -1) FROM inspection_photos WHERE log_id = ?",
+            (log_id,),
+        ).fetchone()[0]
+        for offset, item in enumerate(stored_items, start=1):
+            cur = conn.execute(
+                """
+                INSERT INTO inspection_photos (
+                    log_id, file_path, thumb_path, original_name, mime_type,
+                    file_size, width, height, caption, sort_order, uploaded_by, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    log_id,
+                    item["file_path"],
+                    item["thumb_path"],
+                    item["original_name"],
+                    item["mime_type"],
+                    item["file_size"],
+                    item["width"],
+                    item["height"],
+                    item["caption"],
+                    max_order + offset,
+                    current_user["id"],
+                    ts,
+                ),
+            )
+            row = conn.execute("SELECT * FROM inspection_photos WHERE id = ?", (cur.lastrowid,)).fetchone()
+            created_photos.append(format_photo_out(row))
+
+    return {"photos": created_photos}
+
+
+@app.patch("/api/photos/{photo_id}")
+def update_photo_caption(
+    photo_id: int,
+    payload: PhotoCaptionUpdate,
+    current_user: sqlite3.Row = Depends(get_current_user),
+):
+    with db_session() as conn:
+        photo = conn.execute(
+            """
+            SELECT p.*, l.created_by AS log_created_by
+            FROM inspection_photos p
+            JOIN inspection_logs l ON l.id = p.log_id
+            WHERE p.id = ?
+            """,
+            (photo_id,),
+        ).fetchone()
+        if not photo:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
+        if current_user["role"] != "admin" and photo["log_created_by"] != current_user["id"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权修改该照片说明")
+        conn.execute(
+            "UPDATE inspection_photos SET caption = ? WHERE id = ?",
+            (payload.caption.strip(), photo_id),
+        )
+        updated = conn.execute("SELECT * FROM inspection_photos WHERE id = ?", (photo_id,)).fetchone()
+    return format_photo_out(updated)
+
+
+@app.delete("/api/photos/{photo_id}")
+def delete_photo(photo_id: int, current_user: sqlite3.Row = Depends(get_current_user)):
+    with db_session() as conn:
+        photo = conn.execute(
+            """
+            SELECT p.*, l.created_by AS log_created_by
+            FROM inspection_photos p
+            JOIN inspection_logs l ON l.id = p.log_id
+            WHERE p.id = ?
+            """,
+            (photo_id,),
+        ).fetchone()
+        if not photo:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
+        if current_user["role"] != "admin" and photo["log_created_by"] != current_user["id"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权删除该照片")
+        file_path, thumb_path = photo["file_path"], photo["thumb_path"]
+        conn.execute("DELETE FROM inspection_photos WHERE id = ?", (photo_id,))
+
+    delete_stored_files(file_path, thumb_path)
+    return {"ok": True}
+
+
+@app.get("/api/photos/{photo_id}/file")
+def get_photo_file(photo_id: int, _current_user: sqlite3.Row = Depends(get_current_user)):
+    with db_session() as conn:
+        photo = conn.execute("SELECT file_path, mime_type FROM inspection_photos WHERE id = ?", (photo_id,)).fetchone()
+        if not photo:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
+    path = resolve_upload_file(photo["file_path"])
+    return FileResponse(
+        path,
+        media_type=photo["mime_type"],
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+@app.get("/api/photos/{photo_id}/thumb")
+def get_photo_thumb(photo_id: int, _current_user: sqlite3.Row = Depends(get_current_user)):
+    with db_session() as conn:
+        photo = conn.execute("SELECT thumb_path FROM inspection_photos WHERE id = ?", (photo_id,)).fetchone()
+        if not photo:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
+    path = resolve_upload_file(photo["thumb_path"])
+    return FileResponse(
+        path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Static Frontend & HIG Assets
+# ---------------------------------------------------------------------------
+
+if config.HIG_DIR.exists():
+    app.mount("/hig", StaticFiles(directory=str(config.HIG_DIR)), name="hig")
+
+if config.FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(config.FRONTEND_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index():
+    index_path = config.FRONTEND_DIR / "index.html"
+    if not index_path.exists():
+        return JSONResponse({"detail": "Frontend not built"}, status_code=404)
+    return FileResponse(index_path)

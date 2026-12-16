@@ -1,0 +1,186 @@
+"""SQLite database initialization, WAL configuration, and connection context manager."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+from backend import config
+from backend.security import hash_password
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('admin', 'inspector')),
+    is_active INTEGER NOT NULL DEFAULT 1,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS inspection_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    inspection_date TEXT NOT NULL,
+    inspection_time TEXT NOT NULL,
+    shift_label TEXT NOT NULL DEFAULT '日常巡检',
+    weekday TEXT NOT NULL,
+    weather TEXT NOT NULL DEFAULT '',
+    outdoor_temp TEXT NOT NULL DEFAULT '',
+
+    env_temp TEXT NOT NULL DEFAULT '',
+    env_humidity TEXT NOT NULL DEFAULT '',
+    env_state_note TEXT NOT NULL DEFAULT '',
+    env_clean TEXT NOT NULL CHECK(env_clean IN ('clean', 'dirty')) DEFAULT 'clean',
+    env_clean_note TEXT NOT NULL DEFAULT '',
+    env_alarm TEXT NOT NULL CHECK(env_alarm IN ('none', 'yes')) DEFAULT 'none',
+    env_alarm_note TEXT NOT NULL DEFAULT '',
+
+    power_voltage TEXT NOT NULL DEFAULT '',
+    power_current TEXT NOT NULL DEFAULT '',
+    power_meter TEXT NOT NULL DEFAULT '',
+    power_note TEXT NOT NULL DEFAULT '',
+
+    ac_status TEXT NOT NULL CHECK(ac_status IN ('normal', 'abnormal')) DEFAULT 'normal',
+    ac_note TEXT NOT NULL DEFAULT '',
+    ups_status TEXT NOT NULL CHECK(ups_status IN ('normal', 'abnormal')) DEFAULT 'normal',
+    ups_note TEXT NOT NULL DEFAULT '',
+    fire_status TEXT NOT NULL CHECK(fire_status IN ('normal', 'abnormal')) DEFAULT 'normal',
+    fire_note TEXT NOT NULL DEFAULT '',
+    pdu_status TEXT NOT NULL CHECK(pdu_status IN ('normal', 'abnormal')) DEFAULT 'normal',
+    pdu_note TEXT NOT NULL DEFAULT '',
+    monitor_status TEXT NOT NULL CHECK(monitor_status IN ('normal', 'abnormal')) DEFAULT 'normal',
+    monitor_note TEXT NOT NULL DEFAULT '',
+
+    server_status TEXT NOT NULL CHECK(server_status IN ('normal', 'abnormal')) DEFAULT 'normal',
+    server_status_note TEXT NOT NULL DEFAULT '',
+    server_clean TEXT NOT NULL CHECK(server_clean IN ('clean', 'dirty')) DEFAULT 'clean',
+    server_clean_note TEXT NOT NULL DEFAULT '',
+    server_alarm TEXT NOT NULL CHECK(server_alarm IN ('none', 'yes')) DEFAULT 'none',
+    server_alarm_note TEXT NOT NULL DEFAULT '',
+
+    storage_status TEXT NOT NULL CHECK(storage_status IN ('normal', 'abnormal')) DEFAULT 'normal',
+    storage_status_note TEXT NOT NULL DEFAULT '',
+    storage_clean TEXT NOT NULL CHECK(storage_clean IN ('clean', 'dirty')) DEFAULT 'clean',
+    storage_clean_note TEXT NOT NULL DEFAULT '',
+    storage_alarm TEXT NOT NULL CHECK(storage_alarm IN ('none', 'yes')) DEFAULT 'none',
+    storage_alarm_note TEXT NOT NULL DEFAULT '',
+
+    network_status TEXT NOT NULL CHECK(network_status IN ('normal', 'abnormal')) DEFAULT 'normal',
+    network_status_note TEXT NOT NULL DEFAULT '',
+    network_clean TEXT NOT NULL CHECK(network_clean IN ('clean', 'dirty')) DEFAULT 'clean',
+    network_clean_note TEXT NOT NULL DEFAULT '',
+    network_alarm TEXT NOT NULL CHECK(network_alarm IN ('none', 'yes')) DEFAULT 'none',
+    network_alarm_note TEXT NOT NULL DEFAULT '',
+
+    important_events TEXT NOT NULL DEFAULT '',
+    duty_officer TEXT NOT NULL,
+    abnormal_count INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER NOT NULL,
+    updated_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+
+    FOREIGN KEY (created_by) REFERENCES users(id),
+    FOREIGN KEY (updated_by) REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_logs_date_desc ON inspection_logs(inspection_date DESC, inspection_time DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_logs_abnormal ON inspection_logs(abnormal_count);
+CREATE INDEX IF NOT EXISTS idx_logs_created_by ON inspection_logs(created_by);
+
+CREATE TABLE IF NOT EXISTS inspection_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    log_id INTEGER NOT NULL,
+    file_path TEXT NOT NULL,
+    thumb_path TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    caption TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    uploaded_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+
+    FOREIGN KEY (log_id) REFERENCES inspection_logs(id) ON DELETE CASCADE,
+    FOREIGN KEY (uploaded_by) REFERENCES users(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_photos_log_id ON inspection_photos(log_id, sort_order, id);
+"""
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def now_utc_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
+    target = db_path or config.DB_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(target), timeout=15.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    return conn
+
+
+@contextmanager
+def db_session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
+    conn = get_connection(db_path)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db(db_path: Path | None = None) -> None:
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    with db_session(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
+        count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        if count == 0:
+            ts = now_iso()
+            conn.execute(
+                """
+                INSERT INTO users (
+                    username, display_name, password_hash, role,
+                    is_active, must_change_password, created_at, updated_at
+                ) VALUES (?, ?, ?, 'admin', 1, 1, ?, ?)
+                """,
+                (
+                    config.DEFAULT_ADMIN_USERNAME,
+                    config.DEFAULT_ADMIN_DISPLAY_NAME,
+                    hash_password(config.DEFAULT_ADMIN_PASSWORD),
+                    ts,
+                    ts,
+                ),
+            )

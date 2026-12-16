@@ -1,0 +1,17 @@
+{
+  "name": "机房巡检手账",
+  "short_name": "机房手账",
+  "description": "在线机房巡检手账 — 现场拍照、随日期演进的机房日志管理",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F5F5F7",
+  "theme_color": "#2B7DE9",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
