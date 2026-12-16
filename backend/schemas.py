@@ -11,6 +11,7 @@ NormalStatus = Literal["normal", "abnormal"]
 CleanStatus = Literal["clean", "dirty"]
 AlarmStatus = Literal["none", "yes"]
 UserRole = Literal["admin", "inspector"]
+ResolutionStatus = Literal["none", "pending", "resolved"]
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^\d{2}:\d{2}$")
@@ -173,6 +174,11 @@ class PhotoCaptionUpdate(BaseModel):
     caption: str = Field(default="", max_length=200)
 
 
+class ResolveLogRequest(BaseModel):
+    status: Literal["pending", "resolved"]
+    note: str = Field(default="", max_length=1000)
+
+
 class PhotoPreview(BaseModel):
     id: int
     thumb_url: str
@@ -209,6 +215,11 @@ class LogSummaryOut(BaseModel):
     duty_officer: str
     abnormal_count: int
     abnormal_items: list[str]
+    resolution_status: ResolutionStatus
+    resolution_note: str
+    resolved_by: int | None
+    resolved_by_name: str | None
+    resolved_at: str | None
     photo_count: int
     preview_photos: list[PhotoPreview]
     created_by: int
@@ -226,6 +237,11 @@ class LogDetailOut(LogPayload):
     duty_officer: str
     abnormal_count: int
     abnormal_items: list[str]
+    resolution_status: ResolutionStatus
+    resolution_note: str
+    resolved_by: int | None
+    resolved_by_name: str | None
+    resolved_at: str | None
     created_by: int
     updated_by: int
     author_username: str
@@ -235,3 +251,4 @@ class LogDetailOut(LogPayload):
     created_at: str
     updated_at: str
     photos: list[PhotoOut]
+

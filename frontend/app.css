@@ -748,7 +748,7 @@
 }
 
 .jf-filter-status {
-  width: 126px;
+  width: 138px;
   flex-shrink: 0;
 }
 
@@ -758,12 +758,326 @@
   gap: var(--hig-space-1);
 }
 
+.jf-panel-card {
+  margin-bottom: var(--hig-space-4);
+}
+
+.jf-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hig-space-2);
+  margin-bottom: var(--hig-space-3);
+}
+
+/* ==========================================================================
+   8b. Monthly Check-in Calendar Grid
+   ========================================================================== */
+.jf-cal-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hig-space-3);
+  font-size: var(--hig-text-caption-size);
+  color: var(--hig-text-secondary);
+}
+
+.jf-cal-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--hig-radius-full);
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.jf-cal-dot[data-tone="ok"] {
+  background-color: var(--hig-success);
+}
+
+.jf-cal-dot[data-tone="pending"] {
+  background-color: var(--hig-destructive);
+}
+
+.jf-cal-dot[data-tone="resolved"] {
+  background-color: var(--hig-warning);
+}
+
+.jf-cal-dot[data-tone="missed"] {
+  background-color: var(--hig-border-strong);
+}
+
+.jf-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.jf-cal-weekday {
+  text-align: center;
+  font-size: var(--hig-text-caption-size);
+  font-weight: 600;
+  color: var(--hig-text-tertiary);
+  padding: 4px 0;
+}
+
+.jf-cal-cell {
+  position: relative;
+  min-height: 48px;
+  padding: 6px 4px;
+  border-radius: var(--hig-radius-md);
+  border: 1px solid var(--hig-border-subtle);
+  background-color: var(--hig-bg-subtle);
+  color: var(--hig-text-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color var(--hig-duration-instant) var(--hig-ease-standard),
+    border-color var(--hig-duration-instant) var(--hig-ease-standard);
+}
+
+.jf-cal-cell[data-empty="true"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.jf-cal-cell[data-future="true"] {
+  opacity: 0.48;
+}
+
+.jf-cal-cell[data-state="ok"] {
+  background-color: var(--hig-success-subtle);
+  border-color: var(--hig-success-subtle);
+}
+
+.jf-cal-cell[data-state="pending"] {
+  background-color: var(--hig-destructive-subtle);
+  border-color: var(--hig-destructive);
+}
+
+.jf-cal-cell[data-state="resolved"] {
+  background-color: var(--hig-warning-subtle);
+  border-color: var(--hig-warning-subtle);
+}
+
+.jf-cal-cell[data-selected="true"] {
+  border-color: var(--hig-accent);
+  box-shadow: 0 0 0 2px var(--hig-focus-ring);
+}
+
+.jf-cal-cell[data-today="true"] .jf-cal-day-num {
+  color: var(--hig-accent-text);
+  font-weight: 700;
+}
+
+.jf-cal-day-num {
+  font-size: var(--hig-text-caption-size);
+  line-height: 1;
+  font-weight: 600;
+}
+
+.jf-cal-day-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--hig-text-secondary);
+}
+
+.jf-cal-action-bar {
+  margin-top: var(--hig-space-3);
+}
+
+/* ==========================================================================
+   8c. Trends SVG Mini-Charts (100% HIG Token Styled)
+   ========================================================================== */
+.jf-trends-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hig-space-4);
+}
+
+.jf-chart-box {
+  padding: var(--hig-space-4);
+  border-radius: var(--hig-radius-md);
+  background-color: var(--hig-bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--hig-space-3);
+}
+
+.jf-chart-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--hig-space-2);
+}
+
+.jf-svg-chart {
+  width: 100%;
+  height: 156px;
+  display: block;
+  overflow: visible;
+}
+
+.jf-svg-grid {
+  stroke: var(--hig-border-subtle);
+  stroke-width: 1;
+}
+
+.jf-svg-label {
+  fill: var(--hig-text-tertiary);
+  font-size: 10px;
+}
+
+.jf-svg-line-temp {
+  fill: none;
+  stroke: var(--hig-accent);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.jf-svg-line-hum {
+  fill: none;
+  stroke: var(--hig-success-text);
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.jf-svg-dot-temp {
+  fill: var(--hig-accent);
+}
+
+.jf-svg-dot-hum {
+  fill: var(--hig-success-text);
+}
+
+.jf-svg-bar-power {
+  fill: var(--hig-accent);
+  opacity: 0.78;
+}
+
+.jf-svg-bar-power:hover {
+  opacity: 1;
+}
+
+/* ==========================================================================
+   8d. Abnormal Note Guidance, Resolution Card & Upload Progress
+   ========================================================================== */
+.jf-note-required {
+  border-color: var(--hig-warning);
+  background-color: var(--hig-warning-subtle);
+}
+
+.jf-resolution-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hig-space-3);
+  padding: var(--hig-space-4);
+  border-radius: var(--hig-radius-md);
+  background-color: var(--hig-bg-subtle);
+  border: 1px solid var(--hig-border-subtle);
+}
+
+.jf-resolution-box[data-status="pending"] {
+  background-color: var(--hig-destructive-subtle);
+  border-color: var(--hig-destructive);
+}
+
+.jf-resolution-box[data-status="resolved"] {
+  background-color: var(--hig-success-subtle);
+  border-color: var(--hig-success);
+}
+
+.jf-upload-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--hig-space-3);
+  border-radius: var(--hig-radius-md);
+  background-color: var(--hig-bg-surface);
+  border: 1px solid var(--hig-border-subtle);
+}
+
+.jf-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--hig-radius-full);
+  background-color: var(--hig-bg-subtle);
+  overflow: hidden;
+}
+
+.jf-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: var(--hig-radius-full);
+  background-color: var(--hig-accent);
+  transition: width var(--hig-duration-fast) var(--hig-ease-standard);
+}
+
+.jf-photo-status-tag {
+  font-size: 11px;
+  color: var(--hig-destructive-text);
+  font-weight: 500;
+}
+
+/* Batch Print Stack */
+.jf-batch-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hig-space-6);
+}
+
+.jf-batch-sheet-item {
+  background-color: var(--hig-bg-surface);
+  border: 1px solid var(--hig-border-subtle);
+  border-radius: var(--hig-radius-lg);
+  padding: var(--hig-space-5);
+  box-shadow: var(--hig-shadow-xs);
+}
+
+.jf-date-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--hig-control-height-sm);
+  padding: 0 var(--hig-space-3);
+  border-radius: var(--hig-radius-full);
+  background-color: var(--hig-accent-subtle);
+  color: var(--hig-accent-text);
+  font-size: var(--hig-text-caption-size);
+  font-weight: 600;
+}
+
+.jf-date-chip button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-weight: 700;
+}
+
 /* ==========================================================================
    9. Mobile-First Responsive Overrides (< 768px)
    ========================================================================== */
 @media (max-width: 900px) {
   .jf-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .jf-trends-grid {
+    grid-template-columns: 1fr;
   }
   .jf-check-row {
     grid-template-columns: 1fr;
@@ -897,4 +1211,30 @@
     grid-template-columns: repeat(3, 1fr);
     page-break-inside: avoid;
   }
+
+  body[data-print-mode="batch"] #detailView,
+  body[data-print-mode="batch"] #journalView,
+  body[data-print-mode="batch"] #editorView,
+  body[data-print-mode="batch"] #usersView {
+    display: none !important;
+  }
+
+  .jf-batch-stack {
+    gap: 0 !important;
+  }
+
+  .jf-batch-sheet-item {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .jf-batch-sheet-item:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
 }
+

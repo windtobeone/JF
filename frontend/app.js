@@ -1,9 +1,13 @@
 /**
- * 机房巡检手账 — Frontend Application (ES Module)
+ * 机房巡检手账 — Frontend Application v1.1.0 (ES Module)
  * Adheres strictly to docs/ARCHITECTURE.md and Web Admin HIG contracts.
+ * Includes P0 + P1: Hash Routing, Monthly Check-in Calendar, Latest Readings Hints,
+ * Abnormal Note Guidance & Resolution Tracking, Photo Watermark + Sequential Progress Upload,
+ * Monthly Batch A4 Print, and Temperature/Humidity/Power SVG Trend Charts.
  */
 
 const WEEKDAYS_ZH = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+const CAL_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 const MAX_PHOTOS_PER_LOG = 12;
 
 const CHECK_GROUPS = {
@@ -36,23 +40,37 @@ const CHECK_GROUPS = {
 };
 
 const ALL_CHECKS = Object.values(CHECK_GROUPS).flat();
+const CHECK_BY_KEY = Object.fromEntries(ALL_CHECKS.map((c) => [c.key, c]));
 
 const state = {
   user: null,
-  view: "journal", // journal | detail | editor | users
+  pendingHash: "",
+  view: "journal", // journal | detail | editor | users | print
   viewMode: "journal", // journal | table
+  showCalendar: true,
+  showTrends: false,
+  selectedMissedDate: null,
   filters: {
     month: currentMonthStr(),
+    date: "",
     status: "all",
     q: "",
     page: 1,
     pageSize: 20,
   },
-  logsData: { items: [], total: 0, page: 1, page_size: 20, summary: { total_count: 0, abnormal_count: 0, photo_count: 0, today_count: 0 } },
+  logsData: {
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    summary: { total_count: 0, abnormal_count: 0, pending_count: 0, photo_count: 0, today_count: 0 },
+  },
+  calendarData: { month: "", days: {} },
+  trendsData: { month: "", points: [] },
   currentDetail: null,
   editingLogId: null,
   checkValues: {},
-  editorPhotos: [], // { kind: 'existing'|'new', id?, file?, previewUrl, caption, origCaption? }
+  editorPhotos: [], // { kind: 'existing'|'new', id?, file?, previewUrl, file_url?, caption, origCaption?, failed? }
   deletedPhotoIds: [],
   existingDateLogId: null,
   pendingDeleteLogId: null,
@@ -116,6 +134,7 @@ async function apiFetch(url, options = {}) {
   const resp = await fetch(url, opts);
   if (resp.status === 401 && !url.includes("/api/auth/login")) {
     state.user = null;
+    state.pendingHash = window.location.hash || "#journal";
     showAuthView();
     throw new Error("登录状态已失效，请重新登录");
   }
@@ -130,7 +149,7 @@ async function apiFetch(url, options = {}) {
 }
 
 // ===========================================================================
-// Single-Slot Toast (In-place replacement, no stacking)
+// Single-Slot Toast (In-place replacement, max 1 visible)
 // ===========================================================================
 let activeToastEl = null;
 let activeToastTimer = null;
@@ -351,8 +370,8 @@ function openRowMenu(anchorBtn, logItem) {
     btn.addEventListener("click", () => {
       const act = btn.getAttribute("data-menu-action");
       closeRowMenu();
-      if (act === "view") openDetailView(logItem.id);
-      if (act === "edit") openEditorView(logItem.id);
+      if (act === "view") navigateTo(`#log/${logItem.id}`);
+      if (act === "edit") navigateTo(`#edit/${logItem.id}`);
       if (act === "delete") promptDeleteLog(logItem.id, `${logItem.inspection_date} ${logItem.shift_label}`);
     });
   });
@@ -370,6 +389,60 @@ document.addEventListener("click", (e) => {
   }
 });
 window.addEventListener("scroll", closeRowMenu, true);
+
+// ===========================================================================
+// Hash Router (P0: Mobile Back Gesture & Shareable Links)
+// ===========================================================================
+function navigateTo(hash, replace = false) {
+  const normalized = hash.startsWith("#") ? hash : `#${hash}`;
+  if (window.location.hash === normalized) {
+    handleHashRoute();
+    return;
+  }
+  if (replace) {
+    window.history.replaceState(null, "", normalized);
+    handleHashRoute();
+  } else {
+    window.location.hash = normalized;
+  }
+}
+
+async function handleHashRoute() {
+  if (!state.user) return;
+  if (state.activeModalId) closeModal(state.activeModalId);
+
+  const raw = (window.location.hash || "#journal").replace(/^#/, "");
+  const [route, arg] = raw.split("/");
+
+  if (route === "log" && arg && /^\d+$/.test(arg)) {
+    await openDetailView(Number(arg));
+    return;
+  }
+  if (route === "create") {
+    const presetDate = arg && /^\d{4}-\d{2}-\d{2}$/.test(arg) ? arg : null;
+    await openEditorView(null, presetDate);
+    return;
+  }
+  if (route === "edit" && arg && /^\d+$/.test(arg)) {
+    await openEditorView(Number(arg), null);
+    return;
+  }
+  if (route === "users") {
+    if (state.user.role === "admin") {
+      await loadUsersView();
+      return;
+    }
+    navigateTo("#journal", true);
+    return;
+  }
+  if (route === "print") {
+    await openBatchPrintView();
+    return;
+  }
+
+  setActiveView("journal", `巡检管理 / <strong>巡检手账</strong>`);
+  await refreshJournalWorkspace();
+}
 
 // ===========================================================================
 // Auth & View Switching
@@ -405,16 +478,19 @@ function syncUserChrome() {
 function setActiveView(viewName, breadcrumbHtml) {
   state.view = viewName;
   closeRowMenu();
+  document.body.dataset.printMode = viewName === "print" ? "batch" : "single";
+
   $("journalView").hidden = viewName !== "journal";
   $("detailView").hidden = viewName !== "detail";
   $("editorView").hidden = viewName !== "editor";
+  $("batchPrintView").hidden = viewName !== "print";
   $("usersView").hidden = viewName !== "users";
   $("mainContainer").setAttribute("data-layout", viewName === "editor" ? "form" : "default");
   $("headerBreadcrumb").innerHTML = breadcrumbHtml;
 
   document.querySelectorAll(".hig-sidebar [data-nav]").forEach((a) => {
     const nav = a.getAttribute("data-nav");
-    if (nav === viewName || (viewName === "detail" && nav === "journal")) {
+    if (nav === viewName || ((viewName === "detail" || viewName === "print") && nav === "journal")) {
       a.setAttribute("aria-current", "page");
     } else {
       a.removeAttribute("aria-current");
@@ -423,13 +499,307 @@ function setActiveView(viewName, breadcrumbHtml) {
 
   document.querySelectorAll("[data-mobile-nav]").forEach((btn) => {
     const nav = btn.getAttribute("data-mobile-nav");
-    if (nav === viewName || (viewName === "detail" && nav === "journal")) {
+    if (nav === viewName || ((viewName === "detail" || viewName === "print") && nav === "journal")) {
       btn.setAttribute("aria-current", "page");
     } else {
       btn.removeAttribute("aria-current");
     }
   });
   window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+// ===========================================================================
+// Journal Workspace Refresh (Logs + Calendar + Optional Trends)
+// ===========================================================================
+async function refreshJournalWorkspace() {
+  syncDateChipUi();
+  const tasks = [loadLogs()];
+  if (state.showCalendar) tasks.push(loadCalendar());
+  if (state.showTrends) tasks.push(loadTrends());
+  await Promise.all(tasks);
+}
+
+function syncDateChipUi() {
+  const chip = $("activeDateChip");
+  if (!chip) return;
+  if (state.filters.date) {
+    $("activeDateChipText").textContent = `日期：${state.filters.date}`;
+    chip.hidden = false;
+  } else {
+    chip.hidden = true;
+  }
+}
+
+// ===========================================================================
+// Monthly Check-in Calendar (P0)
+// ===========================================================================
+async function loadCalendar() {
+  const month = state.filters.month || currentMonthStr();
+  try {
+    const data = await apiFetch(`/api/logs/calendar?month=${encodeURIComponent(month)}`);
+    state.calendarData = data;
+    renderCalendarGrid();
+  } catch (err) {
+    showToast(err.message, "destructive");
+  }
+}
+
+function renderCalendarGrid() {
+  const month = state.calendarData.month || state.filters.month || currentMonthStr();
+  const daysMap = state.calendarData.days || {};
+  const [yStr, mStr] = month.split("-");
+  const year = Number(yStr);
+  const monthNum = Number(mStr);
+  const daysInMonth = new Date(year, monthNum, 0).getDate();
+  const firstDow = (new Date(year, monthNum - 1, 1).getDay() + 6) % 7; // Monday = 0
+  const today = todayDateStr();
+
+  let checkedDays = 0;
+  let missedDays = 0;
+  let pendingTotal = 0;
+
+  const cells = CAL_WEEKDAYS.map((w) => `<div class="jf-cal-weekday">${w}</div>`);
+  for (let i = 0; i < firstDow; i++) {
+    cells.push(`<div class="jf-cal-cell" data-empty="true" aria-hidden="true"></div>`);
+  }
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const ds = `${year}-${String(monthNum).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const info = daysMap[ds];
+    const isToday = ds === today;
+    const isFuture = ds > today;
+    const isSelected = state.filters.date === ds;
+
+    let cellState = "missed";
+    let dotTone = "missed";
+    let subHtml = "";
+
+    if (info && info.count > 0) {
+      checkedDays++;
+      pendingTotal += info.pending_count || 0;
+      if (info.pending_count > 0) {
+        cellState = "pending";
+        dotTone = "pending";
+      } else if (info.resolved_count > 0) {
+        cellState = "resolved";
+        dotTone = "resolved";
+      } else {
+        cellState = "ok";
+        dotTone = "ok";
+      }
+      subHtml = `<span class="jf-cal-day-sub hig-tabular-nums"><i class="jf-cal-dot" data-tone="${dotTone}" style="margin:0;"></i>${info.count > 1 ? `×${info.count}` : ""}</span>`;
+    } else if (!isFuture) {
+      missedDays++;
+      subHtml = `<span class="jf-cal-day-sub">漏检</span>`;
+    } else {
+      cellState = "future";
+      subHtml = `<span class="jf-cal-day-sub">·</span>`;
+    }
+
+    cells.push(`
+      <button type="button" class="jf-cal-cell" data-cal-date="${ds}" data-cal-count="${info ? info.count : 0}" data-state="${cellState}" data-today="${isToday}" data-future="${isFuture}" data-selected="${isSelected}" aria-label="${ds} ${info ? `已巡检 ${info.count} 次` : isFuture ? "未来日期" : "未巡检"}">
+        <span class="jf-cal-day-num hig-tabular-nums">${d}</span>
+        ${subHtml}
+      </button>
+    `);
+  }
+
+  $("calendarTitle").textContent = `${year} 年 ${monthNum} 月打卡日历`;
+  $("calendarSummary").textContent = `已巡检 ${checkedDays} 天 · 漏检 ${missedDays} 天 · 待闭环异常 ${pendingTotal} 条（点击日期快速筛选或补录）`;
+  $("calendarGrid").innerHTML = cells.join("");
+
+  $("calendarGrid").querySelectorAll("button[data-cal-date]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ds = btn.getAttribute("data-cal-date");
+      const count = Number(btn.getAttribute("data-cal-count"));
+      if (count > 0) {
+        $("missedDayBanner").hidden = true;
+        state.selectedMissedDate = null;
+        state.filters.date = state.filters.date === ds ? "" : ds;
+        state.filters.page = 1;
+        syncDateChipUi();
+        renderCalendarGrid();
+        loadLogs();
+      } else {
+        state.selectedMissedDate = ds;
+        $("missedDayText").innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(computeWeekdayZh(ds))}）</strong> 暂无巡检记录，是否立即补录该日机房日志？`;
+        $("missedDayBanner").hidden = false;
+      }
+    });
+  });
+}
+
+// ===========================================================================
+// Trends Mini-Charts (P1: Pure SVG + HIG Tokens)
+// ===========================================================================
+async function loadTrends() {
+  const qs = state.filters.month ? `?month=${encodeURIComponent(state.filters.month)}` : "";
+  try {
+    const data = await apiFetch(`/api/logs/trends${qs}`);
+    state.trendsData = data;
+    renderTrendsCharts();
+  } catch (err) {
+    showToast(err.message, "destructive");
+  }
+}
+
+function renderTrendsCharts() {
+  const points = state.trendsData.points || [];
+  const mount = $("trendsContent");
+  const labelMonth = state.trendsData.month ? `${state.trendsData.month} 月度数据` : "近 31 条记录";
+  $("trendsSubtitle").textContent = `${labelMonth} · 自动从温湿度及电表读数中提取数值趋势`;
+
+  const envPts = points.filter((p) => p.env_temp !== null || p.env_humidity !== null);
+  const powerPts = points.filter((p) => p.power_delta !== null);
+  const meterPts = points.filter((p) => p.power_meter !== null);
+
+  mount.innerHTML = `${buildEnvSvgCard(envPts)}${buildPowerSvgCard(powerPts, meterPts)}`;
+}
+
+function buildEnvSvgCard(pts) {
+  if (pts.length < 2) {
+    const single = pts[0];
+    const hint = single
+      ? `当前仅有 1 条有效温湿度读数（${single.date}：${single.env_temp ?? "-"}℃ / ${single.env_humidity ?? "-"}%），至少 2 条即可生成趋势曲线。`
+      : "当前周期暂无可解析的机房温湿度数值，填报机房温度与湿度后自动生成曲线。";
+    return `
+      <div class="jf-chart-box">
+        <div class="jf-chart-head"><h3 class="hig-card-title">机房温湿度趋势</h3></div>
+        <p class="hig-caption" style="margin:0;">${escapeHtml(hint)}</p>
+      </div>
+    `;
+  }
+
+  const temps = pts.map((p) => p.env_temp).filter((v) => v !== null);
+  const hums = pts.map((p) => p.env_humidity).filter((v) => v !== null);
+  const tMin = temps.length ? Math.min(...temps) : 0;
+  const tMax = temps.length ? Math.max(...temps) : 30;
+  const hMin = hums.length ? Math.min(...hums) : 0;
+  const hMax = hums.length ? Math.max(...hums) : 100;
+
+  const w = 360;
+  const h = 140;
+  const padL = 28;
+  const padR = 14;
+  const padT = 14;
+  const padB = 24;
+  const innerW = w - padL - padR;
+  const innerH = h - padT - padB;
+
+  const xOf = (i) => padL + (pts.length === 1 ? innerW / 2 : (i / (pts.length - 1)) * innerW);
+  const yOf = (val, minV, maxV) => {
+    const span = maxV - minV || 10;
+    const lo = minV - span * 0.15;
+    const hi = maxV + span * 0.15;
+    return padT + innerH - ((val - lo) / (hi - lo)) * innerH;
+  };
+
+  const tempCoords = pts
+    .map((p, i) => (p.env_temp !== null ? { x: xOf(i), y: yOf(p.env_temp, tMin, tMax), p } : null))
+    .filter(Boolean);
+  const humCoords = pts
+    .map((p, i) => (p.env_humidity !== null ? { x: xOf(i), y: yOf(p.env_humidity, hMin, hMax), p } : null))
+    .filter(Boolean);
+
+  const tempPath = tempCoords.map((c, idx) => `${idx === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+  const humPath = humCoords.map((c, idx) => `${idx === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+
+  const firstDate = pts[0].date.slice(5);
+  const lastDate = pts[pts.length - 1].date.slice(5);
+  const latestT = temps.length ? `${temps[temps.length - 1]}℃` : "-";
+  const latestH = hums.length ? `${hums[hums.length - 1]}%` : "-";
+
+  return `
+    <div class="jf-chart-box">
+      <div class="jf-chart-head">
+        <h3 class="hig-card-title">机房温湿度趋势</h3>
+        <span class="hig-caption hig-tabular-nums">最新 ${latestT} / ${latestH} · 温度范围 ${temps.length ? `${tMin}~${tMax}℃` : "-"}</span>
+      </div>
+      <svg class="jf-svg-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="机房温湿度趋势折线图">
+        <line class="jf-svg-grid" x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" />
+        <line class="jf-svg-grid" x1="${padL}" y1="${padT + innerH / 2}" x2="${w - padR}" y2="${padT + innerH / 2}" />
+        <line class="jf-svg-grid" x1="${padL}" y1="${padT + innerH}" x2="${w - padR}" y2="${padT + innerH}" />
+        ${tempPath ? `<path class="jf-svg-line-temp" d="${tempPath}" />` : ""}
+        ${humPath ? `<path class="jf-svg-line-hum" d="${humPath}" />` : ""}
+        ${tempCoords
+          .map(
+            (c) =>
+              `<circle class="jf-svg-dot-temp" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3.2"><title>${escapeHtml(c.p.date)} 温度 ${c.p.env_temp}℃</title></circle>`
+          )
+          .join("")}
+        ${humCoords
+          .map(
+            (c) =>
+              `<circle class="jf-svg-dot-hum" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="2.8"><title>${escapeHtml(c.p.date)} 湿度 ${c.p.env_humidity}%</title></circle>`
+          )
+          .join("")}
+        <text class="jf-svg-label hig-tabular-nums" x="${padL}" y="${h - 6}">${escapeHtml(firstDate)}</text>
+        <text class="jf-svg-label hig-tabular-nums" x="${w - padR}" y="${h - 6}" text-anchor="end">${escapeHtml(lastDate)}</text>
+      </svg>
+      <div class="hig-caption">实线：机房温度 (℃) &nbsp;&nbsp; 虚线：机房湿度 (%)</div>
+    </div>
+  `;
+}
+
+function buildPowerSvgCard(deltaPts, meterPts) {
+  const latestMeter = meterPts.length ? meterPts[meterPts.length - 1].power_meter : null;
+  if (!deltaPts.length) {
+    const hint =
+      latestMeter !== null
+        ? `当前最新电表读数 ${latestMeter} kWh，连续记录 2 次及以上电表读数后将自动计算每次用电增量。`
+        : "当前周期暂无电表读数，录入「电表值」后自动绘制用电增量柱状图。";
+    return `
+      <div class="jf-chart-box">
+        <div class="jf-chart-head"><h3 class="hig-card-title">电表增量趋势</h3></div>
+        <p class="hig-caption" style="margin:0;">${escapeHtml(hint)}</p>
+      </div>
+    `;
+  }
+
+  const totalDelta = deltaPts.reduce((acc, p) => acc + (p.power_delta || 0), 0);
+  const maxVal = Math.max(...deltaPts.map((p) => p.power_delta || 0), 1);
+
+  const w = 360;
+  const h = 140;
+  const padL = 28;
+  const padR = 14;
+  const padT = 14;
+  const padB = 24;
+  const innerW = w - padL - padR;
+  const innerH = h - padT - padB;
+  const step = innerW / deltaPts.length;
+  const barW = Math.max(6, Math.min(26, step * 0.62));
+
+  const bars = deltaPts
+    .map((p, i) => {
+      const val = p.power_delta || 0;
+      const bh = Math.max(3, (val / maxVal) * innerH);
+      const x = padL + i * step + (step - barW) / 2;
+      const y = padT + innerH - bh;
+      return `<rect class="jf-svg-bar-power" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3"><title>${escapeHtml(p.date)} 电表 ${p.power_meter}（增量 +${val} kWh）</title></rect>`;
+    })
+    .join("");
+
+  const firstDate = deltaPts[0].date.slice(5);
+  const lastDate = deltaPts[deltaPts.length - 1].date.slice(5);
+
+  return `
+    <div class="jf-chart-box">
+      <div class="jf-chart-head">
+        <h3 class="hig-card-title">电表增量趋势 (kWh)</h3>
+        <span class="hig-caption hig-tabular-nums">累计 +${totalDelta.toFixed(1)} kWh · 最新 ${latestMeter ?? "-"}</span>
+      </div>
+      <svg class="jf-svg-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="电表增量柱状图">
+        <line class="jf-svg-grid" x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" />
+        <line class="jf-svg-grid" x1="${padL}" y1="${padT + innerH / 2}" x2="${w - padR}" y2="${padT + innerH / 2}" />
+        <line class="jf-svg-grid" x1="${padL}" y1="${padT + innerH}" x2="${w - padR}" y2="${padT + innerH}" />
+        ${bars}
+        <text class="jf-svg-label hig-tabular-nums" x="${padL}" y="${h - 6}">${escapeHtml(firstDate)}</text>
+        <text class="jf-svg-label hig-tabular-nums" x="${w - padR}" y="${h - 6}" text-anchor="end">${escapeHtml(lastDate)}</text>
+      </svg>
+      <div class="hig-caption">柱高表示相较上次抄表的用电增量（kWh），悬停可查看具体读数</div>
+    </div>
+  `;
 }
 
 // ===========================================================================
@@ -451,7 +821,11 @@ function buildPageList(current, totalPages) {
 
 async function loadLogs() {
   const qs = new URLSearchParams();
-  if (state.filters.month) qs.set("month", state.filters.month);
+  if (state.filters.date) {
+    qs.set("date", state.filters.date);
+  } else if (state.filters.month) {
+    qs.set("month", state.filters.month);
+  }
   qs.set("status", state.filters.status);
   if (state.filters.q.trim()) qs.set("q", state.filters.q.trim());
   qs.set("page", String(state.filters.page));
@@ -470,9 +844,19 @@ async function loadLogs() {
 
 function renderSummaryKpis(summary) {
   $("kpiTotal").textContent = String(summary?.total_count ?? 0);
-  $("kpiAbnormal").textContent = String(summary?.abnormal_count ?? 0);
+  $("kpiAbnormal").textContent = String(summary?.pending_count ?? 0);
   $("kpiPhotos").textContent = String(summary?.photo_count ?? 0);
   $("kpiToday").textContent = String(summary?.today_count ?? 0);
+}
+
+function renderStatusBadge(item) {
+  if (item.abnormal_count === 0) {
+    return `<span class="hig-badge" data-variant="success">全部正常</span>`;
+  }
+  if (item.resolution_status === "resolved") {
+    return `<span class="hig-badge" data-variant="warning">${item.abnormal_count} 项异常 · 已闭环</span>`;
+  }
+  return `<span class="hig-badge" data-variant="destructive">${item.abnormal_count} 项异常 · 待闭环</span>`;
 }
 
 function renderLogsCurrentMode() {
@@ -503,11 +887,10 @@ function renderJournalTimeline() {
       </div>
     `;
     const btn = $("emptyNewLogBtn");
-    if (btn) btn.addEventListener("click", () => openEditorView(null));
+    if (btn) btn.addEventListener("click", () => navigateTo("#create"));
     return;
   }
 
-  // Group entries by date so multi-entry days are visibly unified
   const groups = new Map();
   for (const item of items) {
     if (!groups.has(item.inspection_date)) groups.set(item.inspection_date, []);
@@ -532,21 +915,19 @@ function renderJournalTimeline() {
   wrap.innerHTML = htmlParts.join("");
   wrap.querySelectorAll("[data-open-log]").forEach((card) => {
     const id = Number(card.getAttribute("data-open-log"));
-    card.addEventListener("click", () => openDetailView(id));
+    card.addEventListener("click", () => navigateTo(`#log/${id}`));
     card.addEventListener("keydown", (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        openDetailView(id);
+        navigateTo(`#log/${id}`);
       }
     });
   });
 }
 
 function renderJournalEntryCard(item) {
-  const isAbnormal = item.abnormal_count > 0;
-  const statusBadge = isAbnormal
-    ? `<span class="hig-badge" data-variant="destructive">${item.abnormal_count} 项异常</span>`
-    : `<span class="hig-badge" data-variant="success">全部正常</span>`;
+  const isPending = item.abnormal_count > 0 && item.resolution_status !== "resolved";
+  const statusBadge = renderStatusBadge(item);
 
   const metrics = [];
   if (item.env_temp || item.env_humidity) {
@@ -559,9 +940,10 @@ function renderJournalEntryCard(item) {
     metrics.push(`<span class="jf-metric-pill">天气 <strong>${escapeHtml(item.weather || "-")} ${escapeHtml(item.outdoor_temp || "")}</strong></span>`);
   }
 
-  const abnormalHtml = isAbnormal
-    ? `<div class="jf-abnormal-tags">${item.abnormal_items.map((t) => `<span class="jf-abnormal-chip">${escapeHtml(t)}</span>`).join("")}</div>`
-    : "";
+  const abnormalHtml =
+    item.abnormal_count > 0
+      ? `<div class="jf-abnormal-tags">${item.abnormal_items.map((t) => `<span class="jf-abnormal-chip">${escapeHtml(t)}</span>`).join("")}</div>`
+      : "";
 
   const notesHtml = item.important_events
     ? `<p class="jf-entry-notes">${escapeHtml(item.important_events)}</p>`
@@ -584,7 +966,7 @@ function renderJournalEntryCard(item) {
   }
 
   return `
-    <article class="jf-entry-card" data-open-log="${item.id}" data-abnormal="${isAbnormal}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(item.inspection_date)} ${escapeHtml(item.shift_label)} 巡检日志">
+    <article class="jf-entry-card" data-open-log="${item.id}" data-abnormal="${isPending}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(item.inspection_date)} ${escapeHtml(item.shift_label)} 巡检日志">
       <div class="jf-entry-top">
         <div class="jf-entry-title-row">
           <span class="jf-date-pill hig-tabular-nums">${escapeHtml(item.inspection_date)} ${escapeHtml(item.inspection_time)}</span>
@@ -615,10 +997,7 @@ function renderLogsTable() {
 
   tbody.innerHTML = items
     .map((item) => {
-      const badge =
-        item.abnormal_count > 0
-          ? `<span class="hig-badge" data-variant="destructive">${item.abnormal_count} 项异常</span>`
-          : `<span class="hig-badge" data-variant="success">正常</span>`;
+      const badge = renderStatusBadge(item);
       const envStr = item.env_temp || item.env_humidity ? `${item.env_temp || "-"} / ${item.env_humidity || "-"}` : "-";
       const summaryText =
         item.abnormal_count > 0
@@ -647,10 +1026,10 @@ function renderLogsTable() {
     .join("");
 
   tbody.querySelectorAll("[data-row-view]").forEach((btn) => {
-    btn.addEventListener("click", () => openDetailView(Number(btn.getAttribute("data-row-view"))));
+    btn.addEventListener("click", () => navigateTo(`#log/${btn.getAttribute("data-row-view")}`));
   });
   tbody.querySelectorAll("[data-row-edit]").forEach((btn) => {
-    btn.addEventListener("click", () => openEditorView(Number(btn.getAttribute("data-row-edit"))));
+    btn.addEventListener("click", () => navigateTo(`#edit/${btn.getAttribute("data-row-edit")}`));
   });
   tbody.querySelectorAll("[data-row-more]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -695,7 +1074,7 @@ function renderPagination() {
 }
 
 // ===========================================================================
-// Detail View (Paper-Faithful 《机房日志》 + Photo Gallery + Lightbox)
+// Detail View & Reusable Paper Sheet Renderer (+ Abnormal Resolution + Batch Print)
 // ===========================================================================
 async function openDetailView(logId) {
   try {
@@ -708,6 +1087,7 @@ async function openDetailView(logId) {
     setActiveView("detail", `巡检管理 / 巡检手账 / <strong>${escapeHtml(detail.inspection_date)}</strong>`);
   } catch (err) {
     showToast(err.message, "destructive");
+    navigateTo("#journal", true);
   }
 }
 
@@ -721,7 +1101,7 @@ function renderPaperCheckCell(val, okVal, okText, badText) {
   `;
 }
 
-function renderDetailPaper(d) {
+function buildPaperSheetHtml(d, { isBatch = false } = {}) {
   const checkRow = (groupCell, label, val, okVal, okText, badText, note) => {
     const bad = val !== okVal;
     return `
@@ -734,20 +1114,46 @@ function renderDetailPaper(d) {
     `;
   };
 
+  let resolutionHtml = "";
+  if (d.abnormal_count > 0) {
+    const isResolved = d.resolution_status === "resolved";
+    const metaText = isResolved
+      ? `已闭环 · 处理人：${escapeHtml(d.resolved_by_name || "值班员")} · ${(d.resolved_at || "").replace("T", " ")}`
+      : `包含 ${d.abnormal_count} 项异常（${escapeHtml((d.abnormal_items || []).join("、"))}），当前处于待闭环跟进状态`;
+    resolutionHtml = `
+      <div class="jf-resolution-box" data-status="${isResolved ? "resolved" : "pending"}">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+            <span class="hig-badge" data-variant="${isResolved ? "success" : "destructive"}">${isResolved ? "异常已闭环" : "异常待闭环"}</span>
+            <span class="hig-caption hig-tabular-nums">${metaText}</span>
+          </div>
+          ${d.resolution_note ? `<div class="hig-body">处理说明：${escapeHtml(d.resolution_note)}</div>` : ""}
+        </div>
+        ${
+          !isBatch
+            ? `<div class="hig-actions jf-no-print">
+                <button type="button" class="hig-btn" data-variant="${isResolved ? "secondary" : "primary"}" data-size="sm" id="openResolveModalBtn">${isResolved ? "更新闭环说明" : "标记异常已闭环"}</button>
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+  }
+
   const photosHtml =
     d.photos && d.photos.length
       ? `
         <div>
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--hig-space-3);">
             <h2 class="hig-card-title">巡检现场照片（<span class="hig-tabular-nums">${d.photos.length}</span> 张）</h2>
-            <span class="hig-caption jf-no-print">点击图片可全屏缩放 / 左右滑动浏览</span>
+            ${!isBatch ? `<span class="hig-caption jf-no-print">点击图片可全屏缩放 / 左右滑动浏览</span>` : ""}
           </div>
           <div class="jf-gallery-grid">
             ${d.photos
               .map(
                 (p, idx) => `
                   <figure class="jf-gallery-card" style="margin:0;">
-                    <img src="${escapeHtml(p.thumb_url)}" alt="${escapeHtml(p.caption || p.original_name)}" data-lightbox-idx="${idx}" loading="lazy" />
+                    <img src="${escapeHtml(p.thumb_url)}" alt="${escapeHtml(p.caption || p.original_name)}" ${!isBatch ? `data-lightbox-idx="${idx}"` : ""} loading="lazy" />
                     <figcaption class="hig-caption" style="word-break:break-word;">${escapeHtml(p.caption || p.original_name)}</figcaption>
                   </figure>
                 `
@@ -756,10 +1162,11 @@ function renderDetailPaper(d) {
           </div>
         </div>
       `
-      : `<div class="hig-card-subtle hig-caption">本次巡检未上传现场照片。</div>`;
+      : !isBatch
+      ? `<div class="hig-card-subtle hig-caption">本次巡检未上传现场照片。</div>`
+      : "";
 
-  const container = $("detailPaperContainer");
-  container.innerHTML = `
+  return `
     <div class="jf-paper-header">
       <h1 class="jf-paper-title">机 房 日 志</h1>
       <div class="jf-paper-meta hig-tabular-nums">
@@ -769,6 +1176,8 @@ function renderDetailPaper(d) {
         <span>温度：<strong>${escapeHtml(d.outdoor_temp || "未填")}</strong></span>
       </div>
     </div>
+
+    ${resolutionHtml}
 
     <div class="jf-paper-table-wrap">
       <table class="jf-paper-table">
@@ -830,10 +1239,54 @@ function renderDetailPaper(d) {
       <span class="hig-body">值班人员：<strong>${escapeHtml(d.duty_officer)}</strong></span>
     </div>
   `;
+}
+
+function renderDetailPaper(d) {
+  const container = $("detailPaperContainer");
+  container.innerHTML = buildPaperSheetHtml(d, { isBatch: false });
 
   container.querySelectorAll("[data-lightbox-idx]").forEach((img) => {
     img.addEventListener("click", () => openLightbox(d.photos, Number(img.getAttribute("data-lightbox-idx"))));
   });
+
+  const resolveBtn = $("openResolveModalBtn");
+  if (resolveBtn) {
+    resolveBtn.addEventListener("click", () => {
+      $("resolveStatusSelect").value = d.resolution_status === "resolved" ? "resolved" : "resolved";
+      $("resolveNoteInput").value = d.resolution_note || "";
+      $("resolveNoteMsg").textContent = "";
+      openModal("resolveModalBackdrop", $("resolveNoteInput"));
+    });
+  }
+}
+
+async function openBatchPrintView() {
+  const qs = new URLSearchParams();
+  if (state.filters.month) qs.set("month", state.filters.month);
+  qs.set("status", state.filters.status);
+  if (state.filters.q.trim()) qs.set("q", state.filters.q.trim());
+  qs.set("order", "asc");
+
+  try {
+    const res = await apiFetch(`/api/logs/batch-print?${qs.toString()}`);
+    const items = res.items || [];
+    const scopeLabel = state.filters.month ? `${state.filters.month} 月度台账` : "全部筛选台账";
+    $("batchPrintTitle").textContent = `${scopeLabel} · 批量 A4 打印预览`;
+    $("batchPrintSubtitle").textContent = `共 ${items.length} 篇《机房日志》（按日期正序排列，打印时自动分页装订）`;
+
+    const container = $("batchPrintContainer");
+    if (!items.length) {
+      container.innerHTML = `<div class="hig-card jf-empty-state"><div class="hig-card-title">当前筛选条件下没有可打印的巡检日志</div></div>`;
+    } else {
+      container.innerHTML = items
+        .map((d) => `<article class="jf-batch-sheet-item jf-paper-sheet">${buildPaperSheetHtml(d, { isBatch: true })}</article>`)
+        .join("");
+    }
+    setActiveView("print", `巡检管理 / 巡检手账 / <strong>批量打印预览</strong>`);
+  } catch (err) {
+    showToast(err.message, "destructive");
+    navigateTo("#journal", true);
+  }
 }
 
 // ===========================================================================
@@ -869,7 +1322,7 @@ function renderLightboxSlide() {
 }
 
 // ===========================================================================
-// Inspection Editor (Create / Edit, Mobile Touch Choices, Compression, Draft)
+// Inspection Editor (Checks + Note Guidance + Latest Readings + Watermark + Sequential Upload)
 // ===========================================================================
 function mountCheckControls() {
   const targets = {
@@ -892,7 +1345,7 @@ function mountCheckControls() {
               <button type="button" class="jf-choice-btn" data-check-key="${item.key}" data-check-val="${item.ok}" data-tone="ok" aria-pressed="true">${escapeHtml(item.okText)}</button>
               <button type="button" class="jf-choice-btn" data-check-key="${item.key}" data-check-val="${item.bad}" data-tone="bad" aria-pressed="false">${escapeHtml(item.badText)}</button>
             </div>
-            <input class="hig-input" data-size="sm" name="${item.noteKey}" id="f_${item.noteKey}" type="text" placeholder="备注（可选）" aria-label="${escapeHtml(item.label)}备注" />
+            <input class="hig-input" data-size="sm" name="${item.noteKey}" id="f_${item.noteKey}" data-note-for="${item.key}" type="text" placeholder="备注（可选）" aria-label="${escapeHtml(item.label)}备注" />
           </div>
         `
       )
@@ -903,22 +1356,48 @@ function mountCheckControls() {
     btn.addEventListener("click", () => {
       const key = btn.getAttribute("data-check-key");
       const val = btn.getAttribute("data-check-val");
-      setCheckValue(key, val);
+      setCheckValue(key, val, true);
       saveDraftDebounced();
+    });
+  });
+
+  document.querySelectorAll("input[data-note-for]").forEach((input) => {
+    input.addEventListener("input", () => {
+      const key = input.getAttribute("data-note-for");
+      syncNoteGuidance(key, false);
     });
   });
 }
 
-function setCheckValue(key, val) {
+function syncNoteGuidance(key, focusIfEmpty = false) {
+  const spec = CHECK_BY_KEY[key];
+  if (!spec) return;
+  const noteInput = $(`f_${spec.noteKey}`);
+  if (!noteInput) return;
+  const isBad = state.checkValues[key] === spec.bad;
+  const isEmpty = !noteInput.value.trim();
+
+  if (isBad && isEmpty) {
+    noteInput.classList.add("jf-note-required");
+    noteInput.placeholder = "请补充异常现象、设备编号或处理情况";
+    if (focusIfEmpty) noteInput.focus();
+  } else {
+    noteInput.classList.remove("jf-note-required");
+    noteInput.placeholder = isBad ? "已填写异常备注" : "备注（可选）";
+  }
+}
+
+function setCheckValue(key, val, userInitiated = false) {
   state.checkValues[key] = val;
   document.querySelectorAll(`.jf-choice-btn[data-check-key="${key}"]`).forEach((btn) => {
     btn.setAttribute("aria-pressed", btn.getAttribute("data-check-val") === val ? "true" : "false");
   });
+  syncNoteGuidance(key, userInitiated);
 }
 
 function setAllChecksNormal() {
   for (const item of ALL_CHECKS) {
-    setCheckValue(item.key, item.ok);
+    setCheckValue(item.key, item.ok, false);
   }
 }
 
@@ -951,7 +1430,39 @@ function revokeNewPhotoUrls() {
   }
 }
 
-async function openEditorView(logId = null) {
+function clearLatestReadingHints() {
+  ["fEnvTempMsg", "fEnvHumidityMsg", "fVoltageMsg", "fCurrentMsg", "fMeterMsg"].forEach((id) => {
+    const el = $(id);
+    if (el) el.textContent = "";
+  });
+}
+
+async function loadLatestReadingHints() {
+  clearLatestReadingHints();
+  try {
+    const res = await apiFetch("/api/logs/latest-readings");
+    if (!res?.found) return;
+    const mapping = [
+      ["env_temp", "fEnvTempMsg"],
+      ["env_humidity", "fEnvHumidityMsg"],
+      ["power_voltage", "fVoltageMsg"],
+      ["power_current", "fCurrentMsg"],
+      ["power_meter", "fMeterMsg"],
+    ];
+    for (const [field, elId] of mapping) {
+      const val = res[field];
+      const dt = res[`${field}_date`];
+      if (val && $(elId)) {
+        const shortDt = dt ? dt.slice(5) : "";
+        $(elId).textContent = `上次${shortDt ? `(${shortDt})` : ""}：${val}`;
+      }
+    }
+  } catch {
+    // non-critical helper hint
+  }
+}
+
+async function openEditorView(logId = null, presetDate = null) {
   revokeNewPhotoUrls();
   state.editingLogId = logId;
   state.editorPhotos = [];
@@ -959,9 +1470,13 @@ async function openEditorView(logId = null) {
   state.existingDateLogId = null;
   $("sameDateBanner").hidden = true;
   $("draftBanner").hidden = true;
+  $("uploadProgressWrap").hidden = true;
   $("fDateMsg").textContent = "";
   $("fDateMsg").removeAttribute("data-error");
   $("fDate").removeAttribute("aria-invalid");
+
+  const savedWm = localStorage.getItem("jf_watermark");
+  $("watermarkSwitch").checked = savedWm === null ? true : savedWm === "1";
 
   const isAdmin = state.user?.role === "admin";
   $("fDutyOfficer").readOnly = !isAdmin;
@@ -970,25 +1485,29 @@ async function openEditorView(logId = null) {
     : "自动代入当前登录账号姓名（提交后绑定本人签名）";
 
   if (logId === null) {
-    $("editorTitle").textContent = "新增机房巡检日志";
+    $("editorTitle").textContent = presetDate ? `补录巡检日志（${presetDate}）` : "新增机房巡检日志";
     $("saveLogBtn").textContent = "保存日志";
-    resetFormDefaults();
-    // Restore local draft if exists
-    const rawDraft = localStorage.getItem(draftStorageKey());
-    if (rawDraft) {
-      try {
-        const draft = JSON.parse(rawDraft);
-        populateFormFromData(draft, true);
-        $("draftBanner").hidden = false;
-      } catch {
-        localStorage.removeItem(draftStorageKey());
+    resetFormDefaults(presetDate);
+
+    if (!presetDate) {
+      const rawDraft = localStorage.getItem(draftStorageKey());
+      if (rawDraft) {
+        try {
+          const draft = JSON.parse(rawDraft);
+          populateFormFromData(draft, true);
+          $("draftBanner").hidden = false;
+        } catch {
+          localStorage.removeItem(draftStorageKey());
+        }
       }
     }
     updateFormWeekday();
     renderEditorPhotos();
-    setActiveView("editor", `巡检管理 / <strong>新增巡检</strong>`);
+    setActiveView("editor", `巡检管理 / <strong>${presetDate ? `补录 ${escapeHtml(presetDate)}` : "新增巡检"}</strong>`);
     checkDateDuplication($("fDate").value);
+    loadLatestReadingHints();
   } else {
+    clearLatestReadingHints();
     try {
       const detail = await apiFetch(`/api/logs/${logId}`);
       $("editorTitle").textContent = `编辑巡检日志 #${detail.id}`;
@@ -1008,13 +1527,14 @@ async function openEditorView(logId = null) {
       setActiveView("editor", `巡检管理 / <strong>编辑日志 #${detail.id}</strong>`);
     } catch (err) {
       showToast(err.message, "destructive");
+      navigateTo("#journal", true);
     }
   }
 }
 
-function resetFormDefaults() {
+function resetFormDefaults(presetDate = null) {
   $("inspectionForm").reset();
-  $("fDate").value = todayDateStr();
+  $("fDate").value = presetDate || todayDateStr();
   $("fTime").value = currentTimeStr();
   $("fShift").value = "日常巡检";
   $("fDutyOfficer").value = state.user?.display_name || "";
@@ -1034,7 +1554,7 @@ function populateFormFromData(data, isDraft) {
     }
   }
   for (const item of ALL_CHECKS) {
-    setCheckValue(item.key, data[item.key] || item.ok);
+    setCheckValue(item.key, data[item.key] || item.ok, false);
   }
 }
 
@@ -1077,15 +1597,22 @@ async function checkDateDuplication(dateStr) {
 }
 
 // ===========================================================================
-// Client-Side Image Compression & Photo Queue Management
+// Client-Side Image Compression + Optional Watermark + Sequential Upload
 // ===========================================================================
-async function compressImageFile(file, maxEdge = 1920, quality = 0.82) {
+function buildWatermarkText() {
+  const dateStr = $("fDate")?.value || todayDateStr();
+  const timeStr = $("fTime")?.value || currentTimeStr();
+  const officer = $("fDutyOfficer")?.value || state.user?.display_name || "值班员";
+  return `${dateStr} ${timeStr} · 值班：${officer} · 机房巡检`;
+}
+
+async function compressImageFile(file, { maxEdge = 1920, quality = 0.82, watermarkText = "" } = {}) {
   if (!file.type.startsWith("image/")) {
     throw new Error(`文件 ${file.name} 不是有效图片`);
   }
   const bitmap = await createImageBitmap(file).catch(() => null);
   if (!bitmap) {
-    return file; // fallback to original if browser cannot decode bitmap
+    return file;
   }
   try {
     const { width, height } = bitmap;
@@ -1093,8 +1620,7 @@ async function compressImageFile(file, maxEdge = 1920, quality = 0.82) {
     const targetW = Math.max(1, Math.round(width * scale));
     const targetH = Math.max(1, Math.round(height * scale));
 
-    // Skip re-encoding if already small enough (< 500KB and within bounds)
-    if (scale === 1 && file.size <= 500 * 1024 && ["image/jpeg", "image/webp", "image/png"].includes(file.type)) {
+    if (!watermarkText && scale === 1 && file.size <= 500 * 1024 && ["image/jpeg", "image/webp", "image/png"].includes(file.type)) {
       return file;
     }
 
@@ -1103,6 +1629,26 @@ async function compressImageFile(file, maxEdge = 1920, quality = 0.82) {
     canvas.height = targetH;
     const ctx = canvas.getContext("2d");
     ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+
+    // Optional inspection timestamp & officer watermark
+    if (watermarkText) {
+      const fontSize = Math.max(15, Math.round(Math.min(targetW, targetH) * 0.026));
+      const padX = Math.round(fontSize * 0.75);
+      const padY = Math.round(fontSize * 0.45);
+      const margin = Math.round(fontSize * 0.9);
+      ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
+      const textW = ctx.measureText(watermarkText).width;
+      const boxW = Math.min(targetW - margin * 2, textW + padX * 2);
+      const boxH = fontSize + padY * 2;
+      const bx = targetW - boxW - margin;
+      const by = targetH - boxH - margin;
+
+      ctx.fillStyle = "rgba(0, 0, 0, 0.56)";
+      ctx.fillRect(bx, by, boxW, boxH);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+      ctx.textBaseline = "middle";
+      ctx.fillText(watermarkText, bx + padX, by + boxH / 2, boxW - padX * 2);
+    }
 
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
     if (!blob) return file;
@@ -1127,9 +1673,10 @@ async function handleSelectedPhotoFiles(fileList) {
     showToast(`已截取前 ${remaining} 张（单篇上限 ${MAX_PHOTOS_PER_LOG} 张）`, "warning");
   }
 
+  const watermarkText = $("watermarkSwitch").checked ? buildWatermarkText() : "";
   for (const rawFile of slice) {
     try {
-      const compressed = await compressImageFile(rawFile);
+      const compressed = await compressImageFile(rawFile, { watermarkText });
       const previewUrl = URL.createObjectURL(compressed);
       state.editorPhotos.push({
         kind: "new",
@@ -1137,6 +1684,7 @@ async function handleSelectedPhotoFiles(fileList) {
         previewUrl,
         caption: "",
         original_name: compressed.name,
+        failed: false,
       });
     } catch (err) {
       showToast(err.message, "destructive");
@@ -1162,6 +1710,7 @@ function renderEditorPhotos() {
             <button type="button" class="jf-photo-remove-btn" data-remove-photo="${idx}" aria-label="移除该照片">✕</button>
           </div>
           <input type="text" class="hig-input" data-size="sm" data-photo-caption="${idx}" value="${escapeHtml(p.caption)}" placeholder="图片说明（如：电表读数）" maxlength="200" />
+          ${p.failed ? `<span class="jf-photo-status-tag">上次上传失败，重新点击保存即可续传</span>` : ""}
         </div>
       `
     )
@@ -1197,6 +1746,19 @@ function renderEditorPhotos() {
   });
 }
 
+function updateUploadProgress(done, total) {
+  const wrap = $("uploadProgressWrap");
+  if (total <= 0) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  const pct = Math.round((done / total) * 100);
+  $("uploadProgressText").textContent = done < total ? `正在上传现场照片 ${done + 1} / ${total}...` : `全部 ${total} 张照片上传完成`;
+  $("uploadProgressPct").textContent = `${pct}%`;
+  $("uploadProgressFill").style.width = `${pct}%`;
+}
+
 async function submitInspectionForm(event) {
   event.preventDefault();
   const payload = collectFormPayload();
@@ -1209,45 +1771,88 @@ async function submitInspectionForm(event) {
     return;
   }
 
+  // Highlight any abnormal items missing remarks (non-blocking guidance)
+  let missingAbnormalNoteCount = 0;
+  for (const item of ALL_CHECKS) {
+    if (payload[item.key] === item.bad && !payload[item.noteKey]) {
+      missingAbnormalNoteCount++;
+      syncNoteGuidance(item.key, false);
+    }
+  }
+
   const saveBtn = $("saveLogBtn");
   saveBtn.setAttribute("aria-busy", "true");
   saveBtn.disabled = true;
 
   try {
     let savedLog;
-    if (state.editingLogId === null) {
+    const wasCreate = state.editingLogId === null;
+    if (wasCreate) {
       savedLog = await apiFetch("/api/logs", { method: "POST", body: payload });
+      // Promote to edit mode immediately so if photo upload fails partway, retry will update instead of duplicating
+      state.editingLogId = savedLog.id;
+      $("editorTitle").textContent = `编辑巡检日志 #${savedLog.id}`;
+      $("saveLogBtn").textContent = "保存修改";
+      clearDraft();
     } else {
       savedLog = await apiFetch(`/api/logs/${state.editingLogId}`, { method: "PUT", body: payload });
     }
 
     // 1. Delete removed existing photos
-    for (const pid of state.deletedPhotoIds) {
+    while (state.deletedPhotoIds.length > 0) {
+      const pid = state.deletedPhotoIds[0];
       await apiFetch(`/api/photos/${pid}`, { method: "DELETE" });
+      state.deletedPhotoIds.shift();
     }
 
     // 2. Patch modified captions on existing photos
     for (const p of state.editorPhotos) {
       if (p.kind === "existing" && p.caption.trim() !== (p.origCaption || "").trim()) {
         await apiFetch(`/api/photos/${p.id}`, { method: "PATCH", body: { caption: p.caption.trim() } });
+        p.origCaption = p.caption.trim();
       }
     }
 
-    // 3. Upload newly added photos in one multipart batch
+    // 3. Sequential per-photo upload with live progress & resilient partial retry
     const newPhotos = state.editorPhotos.filter((p) => p.kind === "new");
+    let failedCount = 0;
     if (newPhotos.length > 0) {
-      const fd = new FormData();
-      for (const np of newPhotos) {
-        fd.append("files", np.file, np.file.name);
-        fd.append("captions", np.caption.trim());
+      updateUploadProgress(0, newPhotos.length);
+      for (let i = 0; i < newPhotos.length; i++) {
+        const np = newPhotos[i];
+        try {
+          const fd = new FormData();
+          fd.append("files", np.file, np.file.name);
+          fd.append("captions", np.caption.trim());
+          const res = await apiFetch(`/api/logs/${savedLog.id}/photos`, { method: "POST", body: fd });
+          const created = res.photos?.[0];
+          if (created) {
+            if (np.previewUrl) URL.revokeObjectURL(np.previewUrl);
+            np.kind = "existing";
+            np.id = created.id;
+            np.previewUrl = created.thumb_url;
+            np.file_url = created.file_url;
+            np.origCaption = created.caption || "";
+            np.failed = false;
+            delete np.file;
+          }
+        } catch {
+          np.failed = true;
+          failedCount++;
+        }
+        updateUploadProgress(i + 1, newPhotos.length);
       }
-      await apiFetch(`/api/logs/${savedLog.id}/photos`, { method: "POST", body: fd });
     }
 
-    if (state.editingLogId === null) clearDraft();
-    revokeNewPhotoUrls();
-    showToast(state.editingLogId === null ? "巡检日志已保存" : "巡检日志已更新", "success");
-    await openDetailView(savedLog.id);
+    if (failedCount > 0) {
+      renderEditorPhotos();
+      showToast(`日志已保存，但有 ${failedCount} 张照片上传失败，请重新点击「保存修改」续传`, "warning");
+      return;
+    }
+
+    const extraHint = missingAbnormalNoteCount > 0 ? `（另有 ${missingAbnormalNoteCount} 项异常未填备注，可随时补充）` : "";
+    showToast(`${wasCreate ? "巡检日志已保存" : "巡检日志已更新"}${extraHint}`, missingAbnormalNoteCount > 0 ? "warning" : "success");
+    navigateTo(`#log/${savedLog.id}`, true);
   } catch (err) {
     showToast(err.message, "destructive");
   } finally {
@@ -1262,7 +1867,6 @@ async function submitInspectionForm(event) {
 function promptDeleteLog(logId, label) {
   state.pendingDeleteLogId = logId;
   $("deleteModalDesc").textContent = `确定要永久删除「${label}」的巡检日志及其所有现场照片吗？此操作无法撤销。`;
-  // Plan B: initial focus strictly on [Cancel]
   openModal("deleteConfirmBackdrop", $("deleteCancelBtn"));
 }
 
@@ -1276,8 +1880,7 @@ async function executeDeleteLog() {
     await apiFetch(`/api/logs/${id}`, { method: "DELETE" });
     closeModal("deleteConfirmBackdrop");
     showToast("巡检日志已删除", "success");
-    setActiveView("journal", `巡检管理 / <strong>巡检手账</strong>`);
-    await loadLogs();
+    navigateTo("#journal", true);
   } catch (err) {
     showToast(err.message, "destructive");
   } finally {
@@ -1400,7 +2003,8 @@ function openResetPwdModal(user) {
 // Bootstrap & Event Wiring
 // ===========================================================================
 function wireEvents() {
-  // Modal close buttons & backdrop clicks
+  window.addEventListener("hashchange", handleHashRoute);
+
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
     btn.addEventListener("click", () => closeModal(btn.getAttribute("data-close-modal")));
   });
@@ -1410,15 +2014,46 @@ function wireEvents() {
     });
   });
 
-  // Theme toggles (pure UI toggle -> NO toast)
+  // Pure UI toggles (NO Toast)
   $("themeToggleBtn").addEventListener("click", toggleTheme);
   $("loginThemeBtn").addEventListener("click", toggleTheme);
-
-  // Sidebar collapse (pure UI toggle -> NO toast)
   $("collapseSidebarBtn").addEventListener("click", () => {
     const sb = $("sidebar");
-    const collapsed = sb.getAttribute("data-collapsed") === "true";
-    sb.setAttribute("data-collapsed", collapsed ? "false" : "true");
+    sb.setAttribute("data-collapsed", sb.getAttribute("data-collapsed") === "true" ? "false" : "true");
+  });
+
+  $("toggleCalendarBtn").addEventListener("click", () => {
+    state.showCalendar = !state.showCalendar;
+    $("calendarPanel").hidden = !state.showCalendar;
+    $("toggleCalendarBtn").textContent = state.showCalendar ? "隐藏日历" : "打卡日历";
+    $("toggleCalendarBtn").setAttribute("aria-expanded", String(state.showCalendar));
+    if (state.showCalendar) loadCalendar();
+  });
+
+  $("toggleTrendsBtn").addEventListener("click", () => {
+    state.showTrends = !state.showTrends;
+    $("trendsPanel").hidden = !state.showTrends;
+    $("toggleTrendsBtn").textContent = state.showTrends ? "隐藏趋势" : "趋势图表";
+    $("toggleTrendsBtn").setAttribute("aria-expanded", String(state.showTrends));
+    if (state.showTrends) loadTrends();
+  });
+
+  $("backfillDayBtn").addEventListener("click", () => {
+    const target = state.selectedMissedDate;
+    $("missedDayBanner").hidden = true;
+    navigateTo(target ? `#create/${target}` : "#create");
+  });
+  $("dismissMissedDayBtn").addEventListener("click", () => {
+    $("missedDayBanner").hidden = true;
+    state.selectedMissedDate = null;
+  });
+
+  $("clearDateFilterBtn").addEventListener("click", () => {
+    state.filters.date = "";
+    state.filters.page = 1;
+    syncDateChipUi();
+    renderCalendarGrid();
+    loadLogs();
   });
 
   // Login form
@@ -1447,8 +2082,9 @@ function wireEvents() {
       state.user = res.user;
       $("loginPassword").value = "";
       showAppShell();
-      setActiveView("journal", `巡检管理 / <strong>巡检手账</strong>`);
-      await loadLogs();
+      const targetHash = state.pendingHash || window.location.hash || "#journal";
+      state.pendingHash = "";
+      navigateTo(targetHash, true);
       showToast(`欢迎回来，${state.user.display_name}`, "success");
     } catch (err) {
       $("loginFormMsg").textContent = err.message;
@@ -1459,7 +2095,6 @@ function wireEvents() {
     }
   });
 
-  // Logout
   const doLogout = async () => {
     closeModal("mobileAccountBackdrop");
     try {
@@ -1474,46 +2109,36 @@ function wireEvents() {
   $("sidebarLogoutBtn").addEventListener("click", doLogout);
   $("drawerLogoutBtn").addEventListener("click", doLogout);
 
-  // Navigation items
+  // Navigation via Hash Router
   document.querySelectorAll("[data-nav]").forEach((el) => {
     el.addEventListener("click", (e) => {
       e.preventDefault();
       const target = el.getAttribute("data-nav");
-      if (target === "journal") {
-        setActiveView("journal", `巡检管理 / <strong>巡检手账</strong>`);
-        loadLogs();
-      } else if (target === "editor") {
-        openEditorView(null);
-      } else if (target === "users") {
-        loadUsersView();
-      }
+      if (target === "journal") navigateTo("#journal");
+      else if (target === "editor") navigateTo("#create");
+      else if (target === "users") navigateTo("#users");
     });
   });
 
   document.querySelectorAll("[data-mobile-nav]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.getAttribute("data-mobile-nav");
-      if (target === "journal") {
-        setActiveView("journal", `巡检管理 / <strong>巡检手账</strong>`);
-        loadLogs();
-      } else if (target === "editor") {
-        openEditorView(null);
-      }
+      if (target === "journal") navigateTo("#journal");
+      else if (target === "editor") navigateTo("#create");
     });
   });
 
   $("mobileAccountBtn").addEventListener("click", () => openModal("mobileAccountBackdrop"));
   $("drawerUsersBtn").addEventListener("click", () => {
     closeModal("mobileAccountBackdrop");
-    loadUsersView();
+    navigateTo("#users");
   });
   $("drawerPwdBtn").addEventListener("click", () => {
     closeModal("mobileAccountBackdrop");
     openPasswordModal();
   });
 
-  // Header & Banner buttons
-  $("headerNewLogBtn").addEventListener("click", () => openEditorView(null));
+  $("headerNewLogBtn").addEventListener("click", () => navigateTo("#create"));
   $("sidebarPwdBtn").addEventListener("click", openPasswordModal);
   $("bannerChangePwdBtn").addEventListener("click", openPasswordModal);
 
@@ -1532,14 +2157,18 @@ function wireEvents() {
   $("filterMonth").value = state.filters.month;
   $("filterMonth").addEventListener("change", () => {
     state.filters.month = $("filterMonth").value;
+    state.filters.date = "";
     state.filters.page = 1;
-    loadLogs();
+    $("missedDayBanner").hidden = true;
+    refreshJournalWorkspace();
   });
   $("filterAllMonthsBtn").addEventListener("click", () => {
     state.filters.month = "";
+    state.filters.date = "";
     $("filterMonth").value = "";
     state.filters.page = 1;
-    loadLogs();
+    $("missedDayBanner").hidden = true;
+    refreshJournalWorkspace();
   });
   $("filterStatus").addEventListener("change", () => {
     state.filters.status = $("filterStatus").value;
@@ -1559,13 +2188,15 @@ function wireEvents() {
 
   $("resetFilterBtn").addEventListener("click", () => {
     state.filters.month = currentMonthStr();
+    state.filters.date = "";
     state.filters.status = "all";
     state.filters.q = "";
     state.filters.page = 1;
     $("filterMonth").value = state.filters.month;
     $("filterStatus").value = "all";
     $("filterSearch").value = "";
-    loadLogs();
+    $("missedDayBanner").hidden = true;
+    refreshJournalWorkspace();
   });
 
   $("pageSizeSelect").addEventListener("change", () => {
@@ -1573,6 +2204,10 @@ function wireEvents() {
     state.filters.page = 1;
     loadLogs();
   });
+
+  $("batchPrintBtn").addEventListener("click", () => navigateTo("#print"));
+  $("triggerBatchPrintBtn").addEventListener("click", () => window.print());
+  $("batchPrintBackBtn").addEventListener("click", () => navigateTo("#journal"));
 
   $("exportCsvBtn").addEventListener("click", () => {
     const qs = new URLSearchParams();
@@ -1583,14 +2218,14 @@ function wireEvents() {
   });
 
   // Detail actions
-  $("detailBackBtn").addEventListener("click", () => {
-    setActiveView("journal", `巡检管理 / <strong>巡检手账</strong>`);
-    loadLogs();
-  });
+  $("detailBackBtn").addEventListener("click", () => navigateTo("#journal"));
   $("detailEditBtn").addEventListener("click", () => {
-    if (state.currentDetail) openEditorView(state.currentDetail.id);
+    if (state.currentDetail) navigateTo(`#edit/${state.currentDetail.id}`);
   });
-  $("detailPrintBtn").addEventListener("click", () => window.print());
+  $("detailPrintBtn").addEventListener("click", () => {
+    document.body.dataset.printMode = "single";
+    window.print();
+  });
   $("detailDeleteBtn").addEventListener("click", () => {
     if (state.currentDetail) {
       promptDeleteLog(state.currentDetail.id, `${state.currentDetail.inspection_date} ${state.currentDetail.shift_label}`);
@@ -1598,18 +2233,42 @@ function wireEvents() {
   });
   $("deleteConfirmBtn").addEventListener("click", executeDeleteLog);
 
+  // Abnormal resolution submit
+  $("resolveForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.currentDetail) return;
+    const btn = $("resolveSaveBtn");
+    btn.setAttribute("aria-busy", "true");
+    btn.disabled = true;
+    try {
+      const updated = await apiFetch(`/api/logs/${state.currentDetail.id}/resolve`, {
+        method: "POST",
+        body: {
+          status: $("resolveStatusSelect").value,
+          note: $("resolveNoteInput").value.trim(),
+        },
+      });
+      state.currentDetail = updated;
+      renderDetailPaper(updated);
+      closeModal("resolveModalBackdrop");
+      showToast(updated.resolution_status === "resolved" ? "异常已标记为闭环" : "异常已重新标记为待闭环", "success");
+    } catch (err) {
+      $("resolveNoteMsg").textContent = err.message;
+      $("resolveNoteMsg").setAttribute("data-error", "true");
+    } finally {
+      btn.removeAttribute("aria-busy");
+      btn.disabled = false;
+    }
+  });
+
   // Editor actions
   $("setAllNormalBtn").addEventListener("click", () => {
     setAllChecksNormal();
     saveDraftDebounced();
     showToast("已将 16 项状态全部设为正常/干净/无", "success");
   });
-  const backToJournal = () => {
-    setActiveView("journal", `巡检管理 / <strong>巡检手账</strong>`);
-    loadLogs();
-  };
-  $("editorBackBtn").addEventListener("click", backToJournal);
-  $("cancelEditorBtn").addEventListener("click", backToJournal);
+  $("editorBackBtn").addEventListener("click", () => navigateTo("#journal"));
+  $("cancelEditorBtn").addEventListener("click", () => navigateTo("#journal"));
   $("discardDraftBtn").addEventListener("click", () => {
     clearDraft();
     resetFormDefaults();
@@ -1617,7 +2276,11 @@ function wireEvents() {
     showToast("已清空本地草稿", "info");
   });
   $("viewExistingDateLogBtn").addEventListener("click", () => {
-    if (state.existingDateLogId) openDetailView(state.existingDateLogId);
+    if (state.existingDateLogId) navigateTo(`#log/${state.existingDateLogId}`);
+  });
+
+  $("watermarkSwitch").addEventListener("change", () => {
+    localStorage.setItem("jf_watermark", $("watermarkSwitch").checked ? "1" : "0");
   });
 
   $("fDate").addEventListener("change", () => {
@@ -1697,6 +2360,10 @@ function wireEvents() {
   $("openCreateUserBtn").addEventListener("click", () => openUserModal(null));
   $("userForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    ["uUsernameMsg", "uDisplayNameMsg", "uPasswordMsg"].forEach((id) => {
+      $(id).textContent = "";
+      $(id).removeAttribute("data-error");
+    });
     const btn = $("userSaveBtn");
     btn.setAttribute("aria-busy", "true");
     btn.disabled = true;
@@ -1725,8 +2392,17 @@ function wireEvents() {
       closeModal("userModalBackdrop");
       await loadUsersView();
     } catch (err) {
-      $("uDisplayNameMsg").textContent = err.message;
-      $("uDisplayNameMsg").setAttribute("data-error", "true");
+      const msg = err.message || "保存失败";
+      if (msg.includes("账号")) {
+        $("uUsernameMsg").textContent = msg;
+        $("uUsernameMsg").setAttribute("data-error", "true");
+      } else if (msg.includes("密码")) {
+        $("uPasswordMsg").textContent = msg;
+        $("uPasswordMsg").setAttribute("data-error", "true");
+      } else {
+        $("uDisplayNameMsg").textContent = msg;
+        $("uDisplayNameMsg").setAttribute("data-error", "true");
+      }
     } finally {
       btn.removeAttribute("aria-busy");
       btn.disabled = false;
@@ -1781,9 +2457,13 @@ async function initApp() {
     const res = await apiFetch("/api/auth/me");
     state.user = res.user;
     showAppShell();
-    setActiveView("journal", `巡检管理 / <strong>巡检手账</strong>`);
-    await loadLogs();
+    if (!window.location.hash) {
+      navigateTo("#journal", true);
+    } else {
+      await handleHashRoute();
+    }
   } catch {
+    state.pendingHash = window.location.hash || "#journal";
     showAuthView();
   }
 }

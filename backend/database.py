@@ -93,13 +93,18 @@ CREATE TABLE IF NOT EXISTS inspection_logs (
     important_events TEXT NOT NULL DEFAULT '',
     duty_officer TEXT NOT NULL,
     abnormal_count INTEGER NOT NULL DEFAULT 0,
+    resolution_status TEXT NOT NULL CHECK(resolution_status IN ('none', 'pending', 'resolved')) DEFAULT 'none',
+    resolution_note TEXT NOT NULL DEFAULT '',
+    resolved_by INTEGER NULL,
+    resolved_at TEXT NULL,
     created_by INTEGER NOT NULL,
     updated_by INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
 
     FOREIGN KEY (created_by) REFERENCES users(id),
-    FOREIGN KEY (updated_by) REFERENCES users(id)
+    FOREIGN KEY (updated_by) REFERENCES users(id),
+    FOREIGN KEY (resolved_by) REFERENCES users(id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_logs_date_desc ON inspection_logs(inspection_date DESC, inspection_time DESC, id DESC);
@@ -161,11 +166,33 @@ def db_session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _migrate_v1_1_resolution_columns(conn: sqlite3.Connection) -> None:
+    """Idempotently add v1.1.0 abnormal resolution tracking columns to existing databases."""
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(inspection_logs)").fetchall()}
+    if "resolution_status" not in cols:
+        conn.execute(
+            "ALTER TABLE inspection_logs ADD COLUMN resolution_status TEXT NOT NULL DEFAULT 'none'"
+        )
+    if "resolution_note" not in cols:
+        conn.execute("ALTER TABLE inspection_logs ADD COLUMN resolution_note TEXT NOT NULL DEFAULT ''")
+    if "resolved_by" not in cols:
+        conn.execute("ALTER TABLE inspection_logs ADD COLUMN resolved_by INTEGER NULL")
+    if "resolved_at" not in cols:
+        conn.execute("ALTER TABLE inspection_logs ADD COLUMN resolved_at TEXT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_logs_resolution ON inspection_logs(resolution_status);")
+    # Backfill existing abnormal logs that defaulted to 'none'
+    conn.execute(
+        "UPDATE inspection_logs SET resolution_status = 'pending' "
+        "WHERE abnormal_count > 0 AND resolution_status = 'none'"
+    )
+
+
 def init_db(db_path: Path | None = None) -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        _migrate_v1_1_resolution_columns(conn)
         count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count == 0:
             ts = now_iso()
@@ -184,3 +211,4 @@ def init_db(db_path: Path | None = None) -> None:
                     ts,
                 ),
             )
+

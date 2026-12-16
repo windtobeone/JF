@@ -157,6 +157,9 @@
                 <button type="button" role="tab" data-mode="journal" aria-selected="true">手账视图</button>
                 <button type="button" role="tab" data-mode="table" aria-selected="false">表格视图</button>
               </div>
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="toggleCalendarBtn" aria-expanded="true">隐藏日历</button>
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="toggleTrendsBtn" aria-expanded="false">趋势图表</button>
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="batchPrintBtn">批量打印</button>
               <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="exportCsvBtn">导出 CSV</button>
             </div>
           </div>
@@ -168,7 +171,7 @@
               <span class="jf-kpi-value hig-tabular-nums" id="kpiTotal">0</span>
             </div>
             <div class="hig-card jf-kpi-card">
-              <span class="hig-caption">含异常条目</span>
+              <span class="hig-caption">待闭环异常</span>
               <span class="jf-kpi-value hig-tabular-nums" data-tone="destructive" id="kpiAbnormal">0</span>
             </div>
             <div class="hig-card jf-kpi-card">
@@ -181,6 +184,41 @@
             </div>
           </div>
 
+          <!-- Monthly Check-in Calendar Panel (P0) -->
+          <div class="hig-card jf-panel-card" id="calendarPanel">
+            <div class="jf-panel-head">
+              <div>
+                <h2 class="hig-card-title hig-tabular-nums" id="calendarTitle">月度打卡日历</h2>
+                <p class="hig-caption hig-tabular-nums" id="calendarSummary" style="margin: 2px 0 0;">加载日历打卡情况...</p>
+              </div>
+              <div class="jf-cal-legend">
+                <span><i class="jf-cal-dot" data-tone="ok"></i>正常</span>
+                <span><i class="jf-cal-dot" data-tone="pending"></i>待闭环</span>
+                <span><i class="jf-cal-dot" data-tone="resolved"></i>已闭环</span>
+                <span><i class="jf-cal-dot" data-tone="missed"></i>漏检</span>
+              </div>
+            </div>
+            <div class="jf-cal-grid" id="calendarGrid"></div>
+            <div class="hig-banner jf-cal-action-bar" data-variant="accent" id="missedDayBanner" hidden>
+              <div id="missedDayText"></div>
+              <div class="hig-actions">
+                <button type="button" class="hig-btn" data-variant="primary" data-size="sm" id="backfillDayBtn">补录该日巡检</button>
+                <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="dismissMissedDayBtn">关闭提示</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Monthly Temperature/Humidity & Power Trends Panel (P1) -->
+          <div class="hig-card jf-panel-card" id="trendsPanel" hidden>
+            <div class="jf-panel-head">
+              <div>
+                <h2 class="hig-card-title">机房温湿度与电表趋势</h2>
+                <p class="hig-caption" id="trendsSubtitle" style="margin: 2px 0 0;">按时间自动解析机房温度、湿度及电表日增量</p>
+              </div>
+            </div>
+            <div class="jf-trends-grid" id="trendsContent"></div>
+          </div>
+
           <div class="hig-card">
             <div class="hig-filter-bar">
               <div class="hig-filter-group">
@@ -189,9 +227,15 @@
                 <select class="hig-select jf-filter-status" id="filterStatus" aria-label="按状态筛选">
                   <option value="all">全部状态</option>
                   <option value="normal">仅看正常</option>
-                  <option value="abnormal">仅看异常</option>
+                  <option value="abnormal">全部异常</option>
+                  <option value="pending">待闭环异常</option>
+                  <option value="resolved">已闭环异常</option>
                 </select>
                 <input type="search" class="hig-input hig-filter-control" id="filterSearch" placeholder="搜索值班人、事件或日期" aria-label="搜索巡检日志" />
+                <span class="jf-date-chip hig-tabular-nums" id="activeDateChip" hidden>
+                  <span id="activeDateChipText"></span>
+                  <button type="button" id="clearDateFilterBtn" aria-label="清除日期筛选">✕</button>
+                </span>
               </div>
               <div class="hig-actions">
                 <button type="button" class="hig-btn" data-variant="ghost" data-size="sm" id="resetFilterBtn">重置筛选</button>
@@ -343,12 +387,12 @@
                   <div class="hig-field">
                     <label class="hig-label" for="fEnvTemp">机房温度 (℃)</label>
                     <input class="hig-input hig-tabular-nums" id="fEnvTemp" name="env_temp" type="text" inputmode="decimal" placeholder="如：22.5℃" />
-                    <div class="hig-field-msg"></div>
+                    <div class="hig-field-msg hig-tabular-nums" id="fEnvTempMsg"></div>
                   </div>
                   <div class="hig-field">
                     <label class="hig-label" for="fEnvHumidity">机房湿度 (%)</label>
                     <input class="hig-input hig-tabular-nums" id="fEnvHumidity" name="env_humidity" type="text" inputmode="decimal" placeholder="如：45%" />
-                    <div class="hig-field-msg"></div>
+                    <div class="hig-field-msg hig-tabular-nums" id="fEnvHumidityMsg"></div>
                   </div>
                   <div class="hig-field">
                     <label class="hig-label" for="fEnvStateNote">环境状态备注</label>
@@ -364,17 +408,17 @@
                     <div class="hig-field">
                       <label class="hig-label" for="fVoltage">供电电压 (V)</label>
                       <input class="hig-input hig-tabular-nums" id="fVoltage" name="power_voltage" type="text" inputmode="decimal" placeholder="如：220V" />
-                      <div class="hig-field-msg"></div>
+                      <div class="hig-field-msg hig-tabular-nums" id="fVoltageMsg"></div>
                     </div>
                     <div class="hig-field">
                       <label class="hig-label" for="fCurrent">供电电流 (A)</label>
                       <input class="hig-input hig-tabular-nums" id="fCurrent" name="power_current" type="text" inputmode="decimal" placeholder="如：36.2A" />
-                      <div class="hig-field-msg"></div>
+                      <div class="hig-field-msg hig-tabular-nums" id="fCurrentMsg"></div>
                     </div>
                     <div class="hig-field">
                       <label class="hig-label" for="fMeter">电表值 (kWh)</label>
                       <input class="hig-input hig-tabular-nums" id="fMeter" name="power_meter" type="text" inputmode="decimal" placeholder="如：12845.6" />
-                      <div class="hig-field-msg"></div>
+                      <div class="hig-field-msg hig-tabular-nums" id="fMeterMsg"></div>
                     </div>
                   </div>
                 </div>
@@ -442,7 +486,20 @@
                   <input type="file" id="galleryInput" accept="image/*" multiple hidden />
                   <button type="button" class="hig-btn" data-variant="secondary" id="takePhotoBtn">现场拍照</button>
                   <button type="button" class="hig-btn" data-variant="secondary" id="pickGalleryBtn">相册多选</button>
-                  <span class="hig-caption">自动压缩至高清轻量体积，支持每张补充简短说明</span>
+                  <label class="hig-control-label">
+                    <input type="checkbox" class="hig-switch" role="switch" id="watermarkSwitch" checked />
+                    <span>叠加时间与签名水印</span>
+                  </label>
+                </div>
+
+                <div class="jf-upload-progress" id="uploadProgressWrap" hidden>
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span class="hig-caption" id="uploadProgressText">正在上传照片...</span>
+                    <span class="hig-caption hig-tabular-nums" id="uploadProgressPct">0%</span>
+                  </div>
+                  <div class="jf-progress-track">
+                    <div class="jf-progress-fill" id="uploadProgressFill"></div>
+                  </div>
                 </div>
 
                 <div class="jf-photo-grid" id="editorPhotoGrid"></div>
@@ -455,6 +512,22 @@
               </div>
             </form>
           </div>
+        </section>
+
+        <!-- ==================== View E: Monthly Batch A4 Print ==================== -->
+        <section id="batchPrintView" hidden>
+          <div class="jf-page-head jf-no-print">
+            <div>
+              <h1 class="hig-page-title" id="batchPrintTitle">月度台账批量打印预览</h1>
+              <p class="hig-caption hig-tabular-nums" id="batchPrintSubtitle" style="margin: 2px 0 0;">每篇《机房日志》自动按 A4 独立分页，便于装订归档</p>
+            </div>
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="primary" data-size="sm" id="triggerBatchPrintBtn">立即打印装订版</button>
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="batchPrintBackBtn">返回手账</button>
+            </div>
+          </div>
+
+          <div class="jf-batch-stack" id="batchPrintContainer"></div>
         </section>
 
         <!-- ==================== View D: Users Admin (Admin Only) ==================== -->
@@ -643,6 +716,37 @@
     </div>
   </div>
 
+  <!-- ==================== Modal 7: Abnormal Resolution Tracking ==================== -->
+  <div class="hig-backdrop" id="resolveModalBackdrop" data-state="closed" hidden>
+    <div class="hig-modal" data-size="sm" role="dialog" aria-modal="true" aria-labelledby="resolveModalTitle">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="resolveModalTitle">异常处理闭环</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-close-modal="resolveModalBackdrop" aria-label="关闭弹窗">✕</button>
+      </div>
+      <form id="resolveForm" novalidate>
+        <div class="hig-dialog-body">
+          <div class="hig-field">
+            <label class="hig-label" for="resolveStatusSelect">闭环状态</label>
+            <select class="hig-select" id="resolveStatusSelect">
+              <option value="resolved">已闭环（故障已修复/已消除）</option>
+              <option value="pending">待闭环（仍需跟进处理）</option>
+            </select>
+            <div class="hig-field-msg"></div>
+          </div>
+          <div class="hig-field">
+            <label class="hig-label" for="resolveNoteInput">处理过程与闭环说明</label>
+            <textarea class="hig-textarea" id="resolveNoteInput" rows="3" placeholder="记录维保厂商处理结果、更换备件型号或复检结论..."></textarea>
+            <div class="hig-field-msg" id="resolveNoteMsg"></div>
+          </div>
+        </div>
+        <div class="hig-dialog-footer">
+          <button type="submit" class="hig-btn" data-variant="primary" id="resolveSaveBtn">保存闭环状态</button>
+          <button type="button" class="hig-btn" data-variant="secondary" data-close-modal="resolveModalBackdrop">取消</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- ==================== Modal 6: Fullscreen Photo Lightbox ==================== -->
   <div class="hig-backdrop" id="lightboxBackdrop" data-state="closed" hidden>
     <div class="hig-modal jf-lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
@@ -667,3 +771,4 @@
   <script type="module" src="/static/app.js"></script>
 </body>
 </html>
+

@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import sqlite3
 from datetime import datetime
 from typing import Any, Mapping
+
+FLOAT_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
+
+RESOLUTION_LABELS = {
+    "none": "无异常",
+    "pending": "待闭环",
+    "resolved": "已闭环",
+}
 
 WEEKDAYS_ZH = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
 
@@ -54,6 +63,50 @@ def evaluate_abnormals(record: Mapping[str, Any]) -> tuple[int, list[str]]:
         if record[col] != ok_val:
             abnormal_items.append(label)
     return len(abnormal_items), abnormal_items
+
+
+def parse_leading_float(raw: str | None) -> float | None:
+    """Safely extract numeric reading from strings like '22.5℃', '46%', '12845.6 kWh'."""
+    if not raw:
+        return None
+    m = FLOAT_RE.search(str(raw))
+    if not m:
+        return None
+    try:
+        return float(m.group(0))
+    except ValueError:
+        return None
+
+
+def build_trend_points(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    """Build chronologically sorted trend series for temperature, humidity, and power meter."""
+    points: list[dict[str, Any]] = []
+    prev_meter: float | None = None
+    for r in rows:
+        temp = parse_leading_float(r["env_temp"])
+        hum = parse_leading_float(r["env_humidity"])
+        meter = parse_leading_float(r["power_meter"])
+        delta: float | None = None
+        if meter is not None and prev_meter is not None:
+            diff = round(meter - prev_meter, 2)
+            # Only report non-negative realistic increments
+            if diff >= 0:
+                delta = diff
+        if meter is not None:
+            prev_meter = meter
+        points.append(
+            {
+                "id": r["id"],
+                "date": r["inspection_date"],
+                "time": r["inspection_time"],
+                "env_temp": temp,
+                "env_humidity": hum,
+                "power_meter": meter,
+                "power_delta": delta,
+                "abnormal_count": r["abnormal_count"],
+            }
+        )
+    return points
 
 
 def format_photo_out(row: sqlite3.Row) -> dict[str, Any]:
@@ -113,6 +166,8 @@ def generate_logs_csv(rows: list[sqlite3.Row]) -> str:
             "网安告警",
             "异常项数",
             "异常摘要",
+            "闭环状态",
+            "闭环说明",
             "现场照片数",
             "重要事件记载",
             "创建时间",
@@ -155,9 +210,12 @@ def generate_logs_csv(rows: list[sqlite3.Row]) -> str:
                 VALUE_LABELS.get(r["network_alarm"], r["network_alarm"]),
                 r["abnormal_count"],
                 "、".join(abnormal_items),
+                RESOLUTION_LABELS.get(r["resolution_status"], r["resolution_status"]),
+                (r["resolution_note"] or "").replace("\r\n", " ").replace("\n", " "),
                 r["photo_count"],
                 r["important_events"].replace("\r\n", " ").replace("\n", " "),
                 r["created_at"],
             ]
         )
     return buf.getvalue()
+

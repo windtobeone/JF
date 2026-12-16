@@ -256,3 +256,210 @@ def test_login_rate_limiting_and_password_change(isolated_env):
         assert ch.status_code == 200
         assert ch.json()["user"]["must_change_password"] is False
         assert client.get("/api/auth/me").status_code == 200
+
+
+def test_p0_p1_calendar_readings_trends_resolution_and_batch_print(isolated_env):
+    with TestClient(app) as client:
+        assert login_as(client, config.DEFAULT_ADMIN_USERNAME, config.DEFAULT_ADMIN_PASSWORD).status_code == 200
+
+        # Create Day 1 log (normal, with readings + photo)
+        log1 = client.post(
+            "/api/logs",
+            json={
+                "inspection_date": "2026-12-14",
+                "inspection_time": "09:00",
+                "env_temp": "21.5℃",
+                "env_humidity": "44%",
+                "power_voltage": "221V",
+                "power_current": "32.0A",
+                "power_meter": "12800.5 kWh",
+                "important_events": "运行平稳",
+            },
+        ).json()
+        assert log1["resolution_status"] == "none"
+        # Cannot resolve a normal log
+        assert client.post(f"/api/logs/{log1['id']}/resolve", json={"status": "resolved", "note": "n/a"}).status_code == 400
+
+        # Create Day 2 log (abnormal -> automatically 'pending', higher meter)
+        log2 = client.post(
+            "/api/logs",
+            json={
+                "inspection_date": "2026-12-15",
+                "inspection_time": "10:30",
+                "env_temp": "23.2℃",
+                "env_humidity": "48%",
+                "power_meter": "12845.5",
+                "ups_status": "abnormal",
+                "ups_note": "电池组告警",
+                "important_events": "已报修 UPS 厂商",
+            },
+        ).json()
+        assert log2["abnormal_count"] == 1
+        assert log2["resolution_status"] == "pending"
+
+        # Upload a photo to log2 for batch print inclusion check
+        up = client.post(
+            f"/api/logs/{log2['id']}/photos",
+            files=[("files", ("ups.jpg", make_test_image("JPEG"), "image/jpeg"))],
+            data={"captions": ["UPS 告警灯"]},
+        )
+        assert up.status_code == 201
+
+        # 1. Latest readings merges latest non-empty fields across recent logs
+        lr = client.get("/api/logs/latest-readings").json()
+        assert lr["found"] is True
+        assert lr["env_temp"] == "23.2℃"
+        assert lr["power_meter"] == "12845.5"
+        assert lr["power_voltage"] == "221V"  # inherited from log1 because log2 omitted voltage
+
+        # 2. Calendar summary shows day 14 ok and day 15 pending
+        cal = client.get("/api/logs/calendar", params={"month": "2026-12"}).json()
+        assert cal["days"]["2026-12-14"]["count"] == 1
+        assert cal["days"]["2026-12-14"]["pending_count"] == 0
+        assert cal["days"]["2026-12-15"]["pending_count"] == 1
+
+        # 3. Filter status=pending returns only log2
+        pending_list = client.get("/api/logs", params={"month": "2026-12", "status": "pending"}).json()
+        assert pending_list["total"] == 1
+        assert pending_list["items"][0]["id"] == log2["id"]
+        assert pending_list["summary"]["pending_count"] == 1
+
+        # 4. Resolve log2 -> resolution_status becomes 'resolved'
+        resolved = client.post(
+            f"/api/logs/{log2['id']}/resolve",
+            json={"status": "resolved", "note": "厂商已更换电池模块，复测正常"},
+        )
+        assert resolved.status_code == 200
+        res_data = resolved.json()
+        assert res_data["resolution_status"] == "resolved"
+        assert res_data["resolution_note"] == "厂商已更换电池模块，复测正常"
+        assert res_data["resolved_by_name"] == config.DEFAULT_ADMIN_DISPLAY_NAME
+        assert res_data["resolved_at"] is not None
+
+        # Calendar & status=resolved reflect update
+        cal2 = client.get("/api/logs/calendar", params={"month": "2026-12"}).json()
+        assert cal2["days"]["2026-12-15"]["pending_count"] == 0
+        assert cal2["days"]["2026-12-15"]["resolved_count"] == 1
+        assert client.get("/api/logs", params={"month": "2026-12", "status": "resolved"}).json()["total"] == 1
+
+        # 5. Trends parsing & power delta calculation (12845.5 - 12800.5 = 45.0)
+        trends = client.get("/api/logs/trends", params={"month": "2026-12"}).json()
+        pts = trends["points"]
+        assert len(pts) == 2
+        assert pts[0]["env_temp"] == 21.5
+        assert pts[0]["env_humidity"] == 44.0
+        assert pts[0]["power_delta"] is None
+        assert pts[1]["env_temp"] == 23.2
+        assert pts[1]["power_delta"] == 45.0
+
+        # 6. Batch print returns ascending order with embedded photos
+        bp = client.get("/api/logs/batch-print", params={"month": "2026-12", "order": "asc"}).json()
+        assert bp["total"] == 2
+        assert bp["items"][0]["inspection_date"] == "2026-12-14"
+        assert bp["items"][1]["inspection_date"] == "2026-12-15"
+        assert len(bp["items"][1]["photos"]) == 1
+
+
+def test_idempotent_v1_0_to_v1_1_db_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Ensure existing v1.0.0 databases without resolution_* columns migrate cleanly."""
+    import sqlite3
+
+    data_dir = tmp_path / "legacy_data"
+    db_path = data_dir / "legacy.db"
+    upload_dir = data_dir / "uploads"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(config, "DATA_DIR", data_dir)
+    monkeypatch.setattr(config, "DB_PATH", db_path)
+    monkeypatch.setattr(config, "UPLOAD_DIR", upload_dir)
+
+    # Create a legacy v1.0.0 inspection_logs table missing resolution_* columns
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            must_change_password INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO users (username, display_name, password_hash, role, created_at, updated_at)
+        VALUES ('admin', '管理员', 'hash', 'admin', '2026-12-01T00:00:00', '2026-12-01T00:00:00');
+        CREATE TABLE inspection_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            inspection_date TEXT NOT NULL,
+            inspection_time TEXT NOT NULL,
+            shift_label TEXT NOT NULL DEFAULT '日常巡检',
+            weekday TEXT NOT NULL,
+            weather TEXT NOT NULL DEFAULT '',
+            outdoor_temp TEXT NOT NULL DEFAULT '',
+            env_temp TEXT NOT NULL DEFAULT '',
+            env_humidity TEXT NOT NULL DEFAULT '',
+            env_state_note TEXT NOT NULL DEFAULT '',
+            env_clean TEXT NOT NULL DEFAULT 'clean',
+            env_clean_note TEXT NOT NULL DEFAULT '',
+            env_alarm TEXT NOT NULL DEFAULT 'none',
+            env_alarm_note TEXT NOT NULL DEFAULT '',
+            power_voltage TEXT NOT NULL DEFAULT '',
+            power_current TEXT NOT NULL DEFAULT '',
+            power_meter TEXT NOT NULL DEFAULT '',
+            power_note TEXT NOT NULL DEFAULT '',
+            ac_status TEXT NOT NULL DEFAULT 'normal',
+            ac_note TEXT NOT NULL DEFAULT '',
+            ups_status TEXT NOT NULL DEFAULT 'normal',
+            ups_note TEXT NOT NULL DEFAULT '',
+            fire_status TEXT NOT NULL DEFAULT 'normal',
+            fire_note TEXT NOT NULL DEFAULT '',
+            pdu_status TEXT NOT NULL DEFAULT 'normal',
+            pdu_note TEXT NOT NULL DEFAULT '',
+            monitor_status TEXT NOT NULL DEFAULT 'normal',
+            monitor_note TEXT NOT NULL DEFAULT '',
+            server_status TEXT NOT NULL DEFAULT 'normal',
+            server_status_note TEXT NOT NULL DEFAULT '',
+            server_clean TEXT NOT NULL DEFAULT 'clean',
+            server_clean_note TEXT NOT NULL DEFAULT '',
+            server_alarm TEXT NOT NULL DEFAULT 'none',
+            server_alarm_note TEXT NOT NULL DEFAULT '',
+            storage_status TEXT NOT NULL DEFAULT 'normal',
+            storage_status_note TEXT NOT NULL DEFAULT '',
+            storage_clean TEXT NOT NULL DEFAULT 'clean',
+            storage_clean_note TEXT NOT NULL DEFAULT '',
+            storage_alarm TEXT NOT NULL DEFAULT 'none',
+            storage_alarm_note TEXT NOT NULL DEFAULT '',
+            network_status TEXT NOT NULL DEFAULT 'normal',
+            network_status_note TEXT NOT NULL DEFAULT '',
+            network_clean TEXT NOT NULL DEFAULT 'clean',
+            network_clean_note TEXT NOT NULL DEFAULT '',
+            network_alarm TEXT NOT NULL DEFAULT 'none',
+            network_alarm_note TEXT NOT NULL DEFAULT '',
+            important_events TEXT NOT NULL DEFAULT '',
+            duty_officer TEXT NOT NULL,
+            abnormal_count INTEGER NOT NULL DEFAULT 0,
+            created_by INTEGER NOT NULL,
+            updated_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO inspection_logs (
+            inspection_date, inspection_time, weekday, ac_status, duty_officer,
+            abnormal_count, created_by, updated_by, created_at, updated_at
+        ) VALUES ('2026-12-10', '09:00', '星期四', 'abnormal', '管理员', 1, 1, 1, '2026-12-10T09:00:00', '2026-12-10T09:00:00');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    # Running init_db migrates schema and backfills abnormal row to 'pending'
+    init_db(db_path)
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT resolution_status, resolution_note FROM inspection_logs WHERE id = 1").fetchone()
+    conn.close()
+    assert row["resolution_status"] == "pending"
+    assert row["resolution_note"] == ""
+
+

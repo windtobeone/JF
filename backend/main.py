@@ -19,6 +19,7 @@ from backend.schemas import (
     LoginRequest,
     PasswordChangeRequest,
     PhotoCaptionUpdate,
+    ResolveLogRequest,
     UserCreateRequest,
     UserOut,
     UserResetPasswordRequest,
@@ -37,6 +38,7 @@ from backend.services.image_service import (
     validate_and_store_image,
 )
 from backend.services.inspection_service import (
+    build_trend_points,
     compute_weekday,
     evaluate_abnormals,
     format_photo_out,
@@ -126,9 +128,11 @@ def can_modify_log(log_row: sqlite3.Row, user: sqlite3.Row) -> bool:
 def build_log_detail(conn: sqlite3.Connection, log_id: int, current_user: sqlite3.Row) -> dict[str, Any]:
     row = conn.execute(
         """
-        SELECT l.*, u.username AS author_username, u.display_name AS author_name
+        SELECT l.*, u.username AS author_username, u.display_name AS author_name,
+               ru.display_name AS resolved_by_name
         FROM inspection_logs l
         JOIN users u ON u.id = l.created_by
+        LEFT JOIN users ru ON ru.id = l.resolved_by
         WHERE l.id = ?
         """,
         (log_id,),
@@ -360,6 +364,10 @@ def build_log_filter_sql(
         clauses.append("l.abnormal_count = 0")
     elif status_filter == "abnormal":
         clauses.append("l.abnormal_count > 0")
+    elif status_filter == "pending":
+        clauses.append("l.resolution_status = 'pending'")
+    elif status_filter == "resolved":
+        clauses.append("l.resolution_status = 'resolved'")
     if q and q.strip():
         like = f"%{q.strip()}%"
         clauses.append(
@@ -393,10 +401,145 @@ def check_date_logs(
     }
 
 
+@app.get("/api/logs/latest-readings")
+def get_latest_readings(_current_user: sqlite3.Row = Depends(get_current_user)):
+    """Return latest non-empty environmental & power meter readings as form reference hints."""
+    fields = ("env_temp", "env_humidity", "power_voltage", "power_current", "power_meter")
+    result: dict[str, Any] = {"found": False, "inspection_date": None}
+    for f in fields:
+        result[f] = ""
+        result[f"{f}_date"] = None
+
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT inspection_date, env_temp, env_humidity, power_voltage, power_current, power_meter
+            FROM inspection_logs
+            ORDER BY inspection_date DESC, inspection_time DESC, id DESC
+            LIMIT 30
+            """
+        ).fetchall()
+
+    for row in rows:
+        for f in fields:
+            val = (row[f] or "").strip()
+            if val and not result[f]:
+                result[f] = val
+                result[f"{f}_date"] = row["inspection_date"]
+                result["found"] = True
+                if result["inspection_date"] is None:
+                    result["inspection_date"] = row["inspection_date"]
+    return result
+
+
+@app.get("/api/logs/calendar")
+def get_calendar_summary(
+    month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
+    _current_user: sqlite3.Row = Depends(get_current_user),
+):
+    """Aggregate per-day inspection check-in status for the monthly calendar grid."""
+    with db_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, inspection_date, abnormal_count, resolution_status
+            FROM inspection_logs
+            WHERE inspection_date LIKE ?
+            ORDER BY inspection_date ASC, inspection_time DESC, id DESC
+            """,
+            (f"{month}-%",),
+        ).fetchall()
+
+    days: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        d = r["inspection_date"]
+        entry = days.get(d)
+        if not entry:
+            entry = {
+                "count": 0,
+                "abnormal_count": 0,
+                "pending_count": 0,
+                "resolved_count": 0,
+                "latest_log_id": r["id"],
+            }
+            days[d] = entry
+        entry["count"] += 1
+        if r["abnormal_count"] > 0:
+            entry["abnormal_count"] += 1
+        if r["resolution_status"] == "pending":
+            entry["pending_count"] += 1
+        elif r["resolution_status"] == "resolved":
+            entry["resolved_count"] += 1
+
+    return {"month": month, "days": days}
+
+
+@app.get("/api/logs/trends")
+def get_logs_trends(
+    month: str | None = Query(default=None),
+    _current_user: sqlite3.Row = Depends(get_current_user),
+):
+    """Return chronologically sorted parsed temperature, humidity, and power meter series."""
+    with db_session() as conn:
+        if month and month.strip():
+            rows = conn.execute(
+                """
+                SELECT id, inspection_date, inspection_time, env_temp, env_humidity, power_meter, abnormal_count
+                FROM inspection_logs
+                WHERE inspection_date LIKE ?
+                ORDER BY inspection_date ASC, inspection_time ASC, id ASC
+                """,
+                (f"{month.strip()}-%",),
+            ).fetchall()
+        else:
+            raw = conn.execute(
+                """
+                SELECT id, inspection_date, inspection_time, env_temp, env_humidity, power_meter, abnormal_count
+                FROM inspection_logs
+                ORDER BY inspection_date DESC, inspection_time DESC, id DESC
+                LIMIT 31
+                """
+            ).fetchall()
+            rows = list(reversed(raw))
+
+    return {"month": month or "", "points": build_trend_points(rows)}
+
+
+@app.get("/api/logs/batch-print")
+def get_batch_print_logs(
+    month: str | None = Query(default=None),
+    status_filter: str = Query(
+        default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
+    ),
+    q: str | None = Query(default=None),
+    order: str = Query(default="asc", pattern=r"^(asc|desc)$"),
+    current_user: sqlite3.Row = Depends(get_current_user),
+):
+    """Return up to 100 full inspection logs (with photos) for monthly A4 binder printing."""
+    where_sql, params = build_log_filter_sql(month, None, status_filter, q)
+    dir_sql = "ASC" if order == "asc" else "DESC"
+    with db_session() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT l.id
+            FROM inspection_logs l
+            JOIN users u ON u.id = l.created_by
+            {where_sql}
+            ORDER BY l.inspection_date {dir_sql}, l.inspection_time {dir_sql}, l.id {dir_sql}
+            LIMIT 100
+            """,
+            params,
+        ).fetchall()
+        items = [build_log_detail(conn, r["id"], current_user) for r in rows]
+
+    return {"month": month or "", "total": len(items), "items": items}
+
+
 @app.get("/api/logs/export.csv")
 def export_logs_csv(
     month: str | None = Query(default=None),
-    status_filter: str = Query(default="all", alias="status", pattern=r"^(all|normal|abnormal)$"),
+    status_filter: str = Query(
+        default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
+    ),
     q: str | None = Query(default=None),
     _current_user: sqlite3.Row = Depends(get_current_user),
 ):
@@ -428,7 +571,9 @@ def export_logs_csv(
 def list_logs(
     month: str | None = Query(default=None),
     date: str | None = Query(default=None),
-    status_filter: str = Query(default="all", alias="status", pattern=r"^(all|normal|abnormal)$"),
+    status_filter: str = Query(
+        default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
+    ),
     q: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -449,6 +594,7 @@ def list_logs(
             SELECT
                 COUNT(*) AS total_count,
                 COALESCE(SUM(CASE WHEN l.abnormal_count > 0 THEN 1 ELSE 0 END), 0) AS abnormal_count,
+                COALESCE(SUM(CASE WHEN l.resolution_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
                 COALESCE(SUM((SELECT COUNT(*) FROM inspection_photos p WHERE p.log_id = l.id)), 0) AS photo_count
             FROM inspection_logs l
             JOIN users u ON u.id = l.created_by
@@ -464,9 +610,11 @@ def list_logs(
 
         rows = conn.execute(
             f"""
-            SELECT l.*, u.username AS author_username, u.display_name AS author_name
+            SELECT l.*, u.username AS author_username, u.display_name AS author_name,
+                   ru.display_name AS resolved_by_name
             FROM inspection_logs l
             JOIN users u ON u.id = l.created_by
+            LEFT JOIN users ru ON ru.id = l.resolved_by
             {where_sql}
             ORDER BY l.inspection_date DESC, l.inspection_time DESC, l.id DESC
             LIMIT ? OFFSET ?
@@ -511,6 +659,11 @@ def list_logs(
                 "duty_officer": r["duty_officer"],
                 "abnormal_count": r["abnormal_count"],
                 "abnormal_items": abnormal_items,
+                "resolution_status": r["resolution_status"],
+                "resolution_note": r["resolution_note"],
+                "resolved_by": r["resolved_by"],
+                "resolved_by_name": r["resolved_by_name"],
+                "resolved_at": r["resolved_at"],
                 "photo_count": len(p_list),
                 "preview_photos": [
                     {"id": p["id"], "thumb_url": f"/api/photos/{p['id']}/thumb", "caption": p["caption"]}
@@ -534,6 +687,7 @@ def list_logs(
         "summary": {
             "total_count": summary_row["total_count"],
             "abnormal_count": summary_row["abnormal_count"],
+            "pending_count": summary_row["pending_count"],
             "photo_count": summary_row["photo_count"],
             "today_count": today_count,
         },
@@ -600,10 +754,31 @@ def create_log(payload: LogPayload, current_user: sqlite3.Row = Depends(get_curr
 
     weekday = compute_weekday(payload.inspection_date)
     abnormal_count, _ = evaluate_abnormals(data)
+    resolution_status = "pending" if abnormal_count > 0 else "none"
     ts = now_iso()
 
-    cols = [*LOG_DATA_FIELDS, "weekday", "duty_officer", "abnormal_count", "created_by", "updated_by", "created_at", "updated_at"]
-    values = [*(data[f] for f in LOG_DATA_FIELDS), weekday, duty_officer, abnormal_count, current_user["id"], current_user["id"], ts, ts]
+    cols = [
+        *LOG_DATA_FIELDS,
+        "weekday",
+        "duty_officer",
+        "abnormal_count",
+        "resolution_status",
+        "created_by",
+        "updated_by",
+        "created_at",
+        "updated_at",
+    ]
+    values = [
+        *(data[f] for f in LOG_DATA_FIELDS),
+        weekday,
+        duty_officer,
+        abnormal_count,
+        resolution_status,
+        current_user["id"],
+        current_user["id"],
+        ts,
+        ts,
+    ]
     placeholders = ",".join("?" for _ in cols)
 
     with db_session() as conn:
@@ -634,13 +809,88 @@ def update_log(log_id: int, payload: LogPayload, current_user: sqlite3.Row = Dep
 
         weekday = compute_weekday(payload.inspection_date)
         abnormal_count, _ = evaluate_abnormals(data)
+        if abnormal_count == 0:
+            next_res_status = "none"
+            next_res_note = ""
+            next_res_by = None
+            next_res_at = None
+        elif existing["resolution_status"] == "resolved":
+            next_res_status = "resolved"
+            next_res_note = existing["resolution_note"]
+            next_res_by = existing["resolved_by"]
+            next_res_at = existing["resolved_at"]
+        else:
+            next_res_status = "pending"
+            next_res_note = existing["resolution_note"]
+            next_res_by = existing["resolved_by"]
+            next_res_at = existing["resolved_at"]
         ts = now_iso()
 
-        set_cols = [*LOG_DATA_FIELDS, "weekday", "duty_officer", "abnormal_count", "updated_by", "updated_at"]
+        set_cols = [
+            *LOG_DATA_FIELDS,
+            "weekday",
+            "duty_officer",
+            "abnormal_count",
+            "resolution_status",
+            "resolution_note",
+            "resolved_by",
+            "resolved_at",
+            "updated_by",
+            "updated_at",
+        ]
         set_clause = ", ".join(f"{c} = ?" for c in set_cols)
-        values = [*(data[f] for f in LOG_DATA_FIELDS), weekday, duty_officer, abnormal_count, current_user["id"], ts, log_id]
+        values = [
+            *(data[f] for f in LOG_DATA_FIELDS),
+            weekday,
+            duty_officer,
+            abnormal_count,
+            next_res_status,
+            next_res_note,
+            next_res_by,
+            next_res_at,
+            current_user["id"],
+            ts,
+            log_id,
+        ]
 
         conn.execute(f"UPDATE inspection_logs SET {set_clause} WHERE id = ?", values)
+        return build_log_detail(conn, log_id, current_user)
+
+
+@app.post("/api/logs/{log_id}/resolve", response_model=LogDetailOut)
+def resolve_abnormal_log(
+    log_id: int,
+    payload: ResolveLogRequest,
+    current_user: sqlite3.Row = Depends(get_current_user),
+):
+    """Mark an abnormal log as resolved (with handling notes) or reopen it to pending."""
+    with db_session() as conn:
+        existing = conn.execute("SELECT * FROM inspection_logs WHERE id = ?", (log_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="巡检日志不存在")
+        if existing["abnormal_count"] == 0:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="该日志无异常项，无需闭环操作")
+
+        ts = now_iso()
+        note = payload.note.strip()
+        if payload.status == "resolved":
+            conn.execute(
+                """
+                UPDATE inspection_logs
+                SET resolution_status = 'resolved', resolution_note = ?, resolved_by = ?, resolved_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (note, current_user["id"], ts, ts, log_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE inspection_logs
+                SET resolution_status = 'pending', resolution_note = ?, resolved_by = NULL, resolved_at = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (note, ts, log_id),
+            )
         return build_log_detail(conn, log_id, current_user)
 
 
@@ -838,3 +1088,4 @@ def serve_index():
     if not index_path.exists():
         return JSONResponse({"detail": "Frontend not built"}, status_code=404)
     return FileResponse(index_path)
+

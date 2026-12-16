@@ -1,0 +1,19 @@
+[Unit]
+Description=JF Server Room Inspection Logbook (FastAPI + SQLite)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/JF
+Environment=JF_HOST=0.0.0.0
+Environment=JF_PORT=8080
+Environment=JF_DATA_DIR=/root/JF/data
+ExecStart=/root/JF/.venv/bin/uvicorn backend.main:app --app-dir /root/JF --host ${JF_HOST} --port ${JF_PORT}
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -131,3 +131,4 @@ def resolve_upload_file(rel_path: str) -> Path:
     if upload_root not in target.parents or not target.exists() or not target.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="图片文件不存在")
     return target
+
