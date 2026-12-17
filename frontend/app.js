@@ -556,6 +556,7 @@ function renderCalendarGrid() {
 
   let checkedDays = 0;
   let missedDays = 0;
+  let todayPending = false;
   let pendingTotal = 0;
 
   const cells = CAL_WEEKDAYS.map((w) => `<div class="jf-cal-weekday">${w}</div>`);
@@ -573,6 +574,7 @@ function renderCalendarGrid() {
     let cellState = "missed";
     let dotTone = "missed";
     let subHtml = "";
+    let ariaStatus = "漏检";
 
     if (info && info.count > 0) {
       checkedDays++;
@@ -587,17 +589,25 @@ function renderCalendarGrid() {
         cellState = "ok";
         dotTone = "ok";
       }
+      ariaStatus = `已巡检 ${info.count} 次`;
       subHtml = `<span class="jf-cal-day-sub hig-tabular-nums"><i class="jf-cal-dot" data-tone="${dotTone}" style="margin:0;"></i>${info.count > 1 ? `×${info.count}` : ""}</span>`;
+    } else if (isToday) {
+      todayPending = true;
+      cellState = "today-pending";
+      ariaStatus = "今日未检";
+      subHtml = `<span class="jf-cal-day-sub">未检</span>`;
     } else if (!isFuture) {
       missedDays++;
+      ariaStatus = "漏检";
       subHtml = `<span class="jf-cal-day-sub">漏检</span>`;
     } else {
       cellState = "future";
+      ariaStatus = "未来日期";
       subHtml = `<span class="jf-cal-day-sub">·</span>`;
     }
 
     cells.push(`
-      <button type="button" class="jf-cal-cell" data-cal-date="${ds}" data-cal-count="${info ? info.count : 0}" data-state="${cellState}" data-today="${isToday}" data-future="${isFuture}" data-selected="${isSelected}" aria-label="${ds} ${info ? `已巡检 ${info.count} 次` : isFuture ? "未来日期" : "未巡检"}">
+      <button type="button" class="jf-cal-cell" data-cal-date="${ds}" data-cal-count="${info ? info.count : 0}" data-state="${cellState}" data-today="${isToday}" data-future="${isFuture}" data-selected="${isSelected}" aria-label="${ds} ${ariaStatus}">
         <span class="jf-cal-day-num hig-tabular-nums">${d}</span>
         ${subHtml}
       </button>
@@ -605,7 +615,8 @@ function renderCalendarGrid() {
   }
 
   $("calendarTitle").textContent = `${year} 年 ${monthNum} 月打卡日历`;
-  $("calendarSummary").textContent = `已巡检 ${checkedDays} 天 · 漏检 ${missedDays} 天 · 待闭环异常 ${pendingTotal} 条（点击日期快速筛选或补录）`;
+  const todaySegment = todayPending ? " · 今日未检" : "";
+  $("calendarSummary").textContent = `已巡检 ${checkedDays} 天 · 漏检 ${missedDays} 天${todaySegment} · 待闭环异常 ${pendingTotal} 条（点击日期快速筛选或补录）`;
   $("calendarGrid").innerHTML = cells.join("");
 
   $("calendarGrid").querySelectorAll("button[data-cal-date]").forEach((btn) => {
@@ -622,7 +633,17 @@ function renderCalendarGrid() {
         loadLogs();
       } else {
         state.selectedMissedDate = ds;
-        $("missedDayText").innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(computeWeekdayZh(ds))}）</strong> 暂无巡检记录，是否立即补录该日机房日志？`;
+        const wk = computeWeekdayZh(ds);
+        if (ds === today) {
+          $("missedDayText").innerHTML = `<strong>今日（${escapeHtml(ds)} ${escapeHtml(wk)}）</strong> 尚未登记巡检，是否立即开始今日机房巡检？`;
+          $("backfillDayBtn").textContent = "登记今日巡检";
+        } else if (ds > today) {
+          $("missedDayText").innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(wk)}）</strong> 为未来日期，如需提前预填可点击右侧按钮。`;
+          $("backfillDayBtn").textContent = "预填该日巡检";
+        } else {
+          $("missedDayText").innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(wk)}）</strong> 暂无巡检记录，是否立即补录该日机房日志？`;
+          $("backfillDayBtn").textContent = "补录该日巡检";
+        }
         $("missedDayBanner").hidden = false;
       }
     });
@@ -2041,7 +2062,11 @@ function wireEvents() {
   $("backfillDayBtn").addEventListener("click", () => {
     const target = state.selectedMissedDate;
     $("missedDayBanner").hidden = true;
-    navigateTo(target ? `#create/${target}` : "#create");
+    if (!target || target === todayDateStr()) {
+      navigateTo("#create");
+    } else {
+      navigateTo(`#create/${target}`);
+    }
   });
   $("dismissMissedDayBtn").addEventListener("click", () => {
     $("missedDayBanner").hidden = true;

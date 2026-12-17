@@ -804,6 +804,10 @@
   background-color: var(--hig-warning);
 }
 
+.jf-cal-dot[data-tone="today-pending"] {
+  background-color: var(--hig-accent);
+}
+
 .jf-cal-dot[data-tone="missed"] {
   background-color: var(--hig-border-strong);
 }
@@ -862,6 +866,16 @@
 .jf-cal-cell[data-state="resolved"] {
   background-color: var(--hig-warning-subtle);
   border-color: var(--hig-warning-subtle);
+}
+
+.jf-cal-cell[data-state="today-pending"] {
+  background-color: var(--hig-accent-subtle);
+  border-color: var(--hig-accent);
+}
+
+.jf-cal-cell[data-state="today-pending"] .jf-cal-day-sub {
+  color: var(--hig-accent-text);
+  font-weight: 500;
 }
 
 .jf-cal-cell[data-selected="true"] {
