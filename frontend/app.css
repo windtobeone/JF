@@ -295,6 +295,18 @@
   font-weight: 500;
 }
 
+.jf-room-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--hig-space-2);
+  border-radius: var(--hig-radius-sm);
+  background-color: var(--hig-accent-subtle);
+  color: var(--hig-accent-text);
+  font-size: var(--hig-text-caption-size);
+  font-weight: 600;
+}
+
 .jf-entry-metrics {
   display: flex;
   flex-wrap: wrap;
@@ -747,6 +759,11 @@
   flex-shrink: 0;
 }
 
+.jf-filter-room {
+  width: 156px;
+  flex-shrink: 0;
+}
+
 .jf-filter-status {
   width: 138px;
   flex-shrink: 0;
@@ -1122,6 +1139,7 @@
 
   .hig-filter-control,
   .jf-filter-month,
+  .jf-filter-room,
   .jf-filter-status {
     width: 100%;
     flex: 1 1 140px;
@@ -1229,6 +1247,7 @@
   body[data-print-mode="batch"] #detailView,
   body[data-print-mode="batch"] #journalView,
   body[data-print-mode="batch"] #editorView,
+  body[data-print-mode="batch"] #roomsView,
   body[data-print-mode="batch"] #usersView {
     display: none !important;
   }

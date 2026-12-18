@@ -1,9 +1,9 @@
 /**
- * 机房巡检手账 — Frontend Application v1.1.0 (ES Module)
+ * 机房巡检手账 — Frontend Application v1.2.0 (ES Module)
  * Adheres strictly to docs/ARCHITECTURE.md and Web Admin HIG contracts.
- * Includes P0 + P1: Hash Routing, Monthly Check-in Calendar, Latest Readings Hints,
- * Abnormal Note Guidance & Resolution Tracking, Photo Watermark + Sequential Progress Upload,
- * Monthly Batch A4 Print, and Temperature/Humidity/Power SVG Trend Charts.
+ * Includes Multi-Room Dropdown & Admin Management, Hash Routing, Monthly Check-in Calendar,
+ * Latest Readings Hints, Abnormal Note Guidance & Resolution Tracking, Photo Watermark +
+ * Sequential Progress Upload, Monthly Batch A4 Print, and SVG Trend Charts.
  */
 
 const WEEKDAYS_ZH = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
@@ -44,13 +44,15 @@ const CHECK_BY_KEY = Object.fromEntries(ALL_CHECKS.map((c) => [c.key, c]));
 
 const state = {
   user: null,
+  rooms: [], // all rooms (active + inactive for historical filtering)
   pendingHash: "",
-  view: "journal", // journal | detail | editor | users | print
+  view: "journal", // journal | detail | editor | rooms | users | print
   viewMode: "journal", // journal | table
   showCalendar: true,
   showTrends: false,
   selectedMissedDate: null,
   filters: {
+    roomId: "",
     month: currentMonthStr(),
     date: "",
     status: "all",
@@ -73,7 +75,8 @@ const state = {
   editorPhotos: [], // { kind: 'existing'|'new', id?, file?, previewUrl, file_url?, caption, origCaption?, failed? }
   deletedPhotoIds: [],
   existingDateLogId: null,
-  pendingDeleteLogId: null,
+  pendingDeleteTarget: null, // { type: 'log'|'room', id: number }
+  editingRoomId: null,
   editingUserId: null,
   resetPwdUserId: null,
   lightbox: { photos: [], index: 0, touchStartX: 0 },
@@ -427,6 +430,14 @@ async function handleHashRoute() {
     await openEditorView(Number(arg), null);
     return;
   }
+  if (route === "rooms") {
+    if (state.user.role === "admin") {
+      await loadRoomsView();
+      return;
+    }
+    navigateTo("#journal", true);
+    return;
+  }
   if (route === "users") {
     if (state.user.role === "admin") {
       await loadUsersView();
@@ -467,11 +478,13 @@ function syncUserChrome() {
   $("sidebarUserName").textContent = u.display_name;
   $("sidebarUserRole").textContent = isAdmin ? "系统管理员" : "值班人员";
   $("adminNavGroupLabel").hidden = !isAdmin;
+  $("navRoomsItem").hidden = !isAdmin;
   $("navUsersItem").hidden = !isAdmin;
   $("mustChangePwdBanner").hidden = !u.must_change_password;
 
   $("drawerUserName").textContent = u.display_name;
   $("drawerUserMeta").textContent = `账号：${u.username} · ${isAdmin ? "系统管理员" : "值班人员"}`;
+  $("drawerRoomsBtn").hidden = !isAdmin;
   $("drawerUsersBtn").hidden = !isAdmin;
 }
 
@@ -484,6 +497,7 @@ function setActiveView(viewName, breadcrumbHtml) {
   $("detailView").hidden = viewName !== "detail";
   $("editorView").hidden = viewName !== "editor";
   $("batchPrintView").hidden = viewName !== "print";
+  $("roomsView").hidden = viewName !== "rooms";
   $("usersView").hidden = viewName !== "users";
   $("mainContainer").setAttribute("data-layout", viewName === "editor" ? "form" : "default");
   $("headerBreadcrumb").innerHTML = breadcrumbHtml;
@@ -506,6 +520,81 @@ function setActiveView(viewName, breadcrumbHtml) {
     }
   });
   window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+// ===========================================================================
+// Rooms Cache & Select Sync (v1.2.0 Multi-Room)
+// ===========================================================================
+function roomStorageKey() {
+  return state.user ? `jf_last_room_user_${state.user.id}` : "jf_last_room_anon";
+}
+
+function getActiveRooms() {
+  return (state.rooms || []).filter((r) => r.is_active);
+}
+
+function getRoomById(roomId) {
+  const num = Number(roomId);
+  return (state.rooms || []).find((r) => r.id === num) || null;
+}
+
+function renderFilterRoomSelect() {
+  const sel = $("filterRoom");
+  if (!sel) return;
+  const currentVal = state.filters.roomId || "";
+  const opts = ['<option value="">全部机房</option>'];
+  for (const r of state.rooms || []) {
+    const suffix = r.is_active ? "" : "（已停用）";
+    opts.push(`<option value="${r.id}">${escapeHtml(r.name)}${suffix}</option>`);
+  }
+  sel.innerHTML = opts.join("");
+  sel.value = currentVal;
+  if (sel.value !== currentVal) {
+    state.filters.roomId = "";
+    sel.value = "";
+  }
+}
+
+async function loadRooms() {
+  try {
+    const res = await apiFetch("/api/rooms?include_inactive=true");
+    state.rooms = res.items || [];
+    renderFilterRoomSelect();
+  } catch (err) {
+    showToast(err.message, "destructive");
+  }
+}
+
+function populateEditorRoomSelect(preferredRoomId = null, allowInactiveId = null) {
+  const sel = $("fRoom");
+  if (!sel) return;
+  const active = getActiveRooms();
+  const list = [...active];
+  if (allowInactiveId !== null && !list.some((r) => r.id === Number(allowInactiveId))) {
+    const inactiveRoom = getRoomById(allowInactiveId);
+    if (inactiveRoom) list.push(inactiveRoom);
+  }
+  sel.innerHTML = list
+    .map((r) => {
+      const label = r.location ? `${r.name}（${r.location}）` : r.name;
+      const suffix = r.is_active ? "" : " [已停用]";
+      return `<option value="${r.id}">${escapeHtml(label)}${suffix}</option>`;
+    })
+    .join("");
+
+  let chosen = preferredRoomId !== null && preferredRoomId !== "" ? String(preferredRoomId) : "";
+  if (chosen && list.some((r) => String(r.id) === chosen)) {
+    sel.value = chosen;
+  } else if (list.length > 0) {
+    sel.value = String(list[0].id);
+  }
+}
+
+function getSelectedEditorRoomName() {
+  const sel = $("fRoom");
+  if (!sel || !sel.value) return "机房巡检";
+  const r = getRoomById(sel.value);
+  return r ? r.name : "机房巡检";
 }
 
 // ===========================================================================
@@ -535,8 +624,10 @@ function syncDateChipUi() {
 // ===========================================================================
 async function loadCalendar() {
   const month = state.filters.month || currentMonthStr();
+  const qs = new URLSearchParams({ month });
+  if (state.filters.roomId) qs.set("room_id", state.filters.roomId);
   try {
-    const data = await apiFetch(`/api/logs/calendar?month=${encodeURIComponent(month)}`);
+    const data = await apiFetch(`/api/logs/calendar?${qs.toString()}`);
     state.calendarData = data;
     renderCalendarGrid();
   } catch (err) {
@@ -614,7 +705,9 @@ function renderCalendarGrid() {
     `);
   }
 
-  $("calendarTitle").textContent = `${year} 年 ${monthNum} 月打卡日历`;
+  const selectedRoom = state.filters.roomId ? getRoomById(state.filters.roomId) : null;
+  const roomPrefix = selectedRoom ? `${selectedRoom.name} · ` : "";
+  $("calendarTitle").textContent = `${roomPrefix}${year} 年 ${monthNum} 月打卡日历`;
   const todaySegment = todayPending ? " · 今日未检" : "";
   $("calendarSummary").textContent = `已巡检 ${checkedDays} 天 · 漏检 ${missedDays} 天${todaySegment} · 待闭环异常 ${pendingTotal} 条（点击日期快速筛选或补录）`;
   $("calendarGrid").innerHTML = cells.join("");
@@ -654,9 +747,12 @@ function renderCalendarGrid() {
 // Trends Mini-Charts (P1: Pure SVG + HIG Tokens)
 // ===========================================================================
 async function loadTrends() {
-  const qs = state.filters.month ? `?month=${encodeURIComponent(state.filters.month)}` : "";
+  const qs = new URLSearchParams();
+  if (state.filters.month) qs.set("month", state.filters.month);
+  if (state.filters.roomId) qs.set("room_id", state.filters.roomId);
+  const queryStr = qs.toString() ? `?${qs.toString()}` : "";
   try {
-    const data = await apiFetch(`/api/logs/trends${qs}`);
+    const data = await apiFetch(`/api/logs/trends${queryStr}`);
     state.trendsData = data;
     renderTrendsCharts();
   } catch (err) {
@@ -667,8 +763,10 @@ async function loadTrends() {
 function renderTrendsCharts() {
   const points = state.trendsData.points || [];
   const mount = $("trendsContent");
+  const selectedRoom = state.filters.roomId ? getRoomById(state.filters.roomId) : null;
+  const roomTag = selectedRoom ? `${selectedRoom.name} · ` : "全部机房 · ";
   const labelMonth = state.trendsData.month ? `${state.trendsData.month} 月度数据` : "近 31 条记录";
-  $("trendsSubtitle").textContent = `${labelMonth} · 自动从温湿度及电表读数中提取数值趋势`;
+  $("trendsSubtitle").textContent = `${roomTag}${labelMonth} · 自动从温湿度及电表读数中提取数值趋势`;
 
   const envPts = points.filter((p) => p.env_temp !== null || p.env_humidity !== null);
   const powerPts = points.filter((p) => p.power_delta !== null);
@@ -797,7 +895,7 @@ function buildPowerSvgCard(deltaPts, meterPts) {
       const bh = Math.max(3, (val / maxVal) * innerH);
       const x = padL + i * step + (step - barW) / 2;
       const y = padT + innerH - bh;
-      return `<rect class="jf-svg-bar-power" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3"><title>${escapeHtml(p.date)} 电表 ${p.power_meter}（增量 +${val} kWh）</title></rect>`;
+      return `<rect class="jf-svg-bar-power" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3"><title>${escapeHtml(p.date)} ${escapeHtml(p.room_name || "")} 电表 ${p.power_meter}（增量 +${val} kWh）</title></rect>`;
     })
     .join("");
 
@@ -842,6 +940,7 @@ function buildPageList(current, totalPages) {
 
 async function loadLogs() {
   const qs = new URLSearchParams();
+  if (state.filters.roomId) qs.set("room_id", state.filters.roomId);
   if (state.filters.date) {
     qs.set("date", state.filters.date);
   } else if (state.filters.month) {
@@ -987,10 +1086,11 @@ function renderJournalEntryCard(item) {
   }
 
   return `
-    <article class="jf-entry-card" data-open-log="${item.id}" data-abnormal="${isPending}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(item.inspection_date)} ${escapeHtml(item.shift_label)} 巡检日志">
+    <article class="jf-entry-card" data-open-log="${item.id}" data-abnormal="${isPending}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(item.inspection_date)} ${escapeHtml(item.room_name)} ${escapeHtml(item.shift_label)} 巡检日志">
       <div class="jf-entry-top">
         <div class="jf-entry-title-row">
           <span class="jf-date-pill hig-tabular-nums">${escapeHtml(item.inspection_date)} ${escapeHtml(item.inspection_time)}</span>
+          <span class="jf-room-tag">${escapeHtml(item.room_name)}</span>
           <span class="jf-shift-tag">${escapeHtml(item.shift_label)}</span>
           ${statusBadge}
         </div>
@@ -1012,7 +1112,7 @@ function renderLogsTable() {
   const tbody = $("logsTableBody");
   const items = state.logsData.items || [];
   if (!items.length) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--hig-text-secondary);height:96px;">暂无符合条件的巡检记录</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--hig-text-secondary);height:96px;">暂无符合条件的巡检记录</td></tr>`;
     return;
   }
 
@@ -1028,6 +1128,7 @@ function renderLogsTable() {
       return `
         <tr>
           <td class="hig-tabular-nums"><strong>${escapeHtml(item.inspection_date)}</strong> <span class="hig-caption">${escapeHtml(item.inspection_time)}</span></td>
+          <td class="hig-col-ellipsis" title="${escapeHtml(item.room_name)}"><span class="jf-room-tag">${escapeHtml(item.room_name)}</span></td>
           <td class="hig-col-ellipsis">${escapeHtml(item.shift_label)}</td>
           <td>${badge}</td>
           <td class="hig-tabular-nums hig-col-ellipsis">${escapeHtml(envStr)}</td>
@@ -1102,10 +1203,10 @@ async function openDetailView(logId) {
     const detail = await apiFetch(`/api/logs/${logId}`);
     state.currentDetail = detail;
     renderDetailPaper(detail);
-    $("detailMetaId").textContent = `日志 #${detail.id} · ${detail.inspection_date} ${detail.inspection_time}`;
+    $("detailMetaId").textContent = `日志 #${detail.id} · ${detail.room_name} · ${detail.inspection_date} ${detail.inspection_time}`;
     $("detailEditBtn").hidden = !detail.can_edit;
     $("detailDeleteBtn").hidden = !detail.can_delete;
-    setActiveView("detail", `巡检管理 / 巡检手账 / <strong>${escapeHtml(detail.inspection_date)}</strong>`);
+    setActiveView("detail", `巡检管理 / 巡检手账 / <strong>${escapeHtml(detail.room_name)} · ${escapeHtml(detail.inspection_date)}</strong>`);
   } catch (err) {
     showToast(err.message, "destructive");
     navigateTo("#journal", true);
@@ -1191,6 +1292,7 @@ function buildPaperSheetHtml(d, { isBatch = false } = {}) {
     <div class="jf-paper-header">
       <h1 class="jf-paper-title">机 房 日 志</h1>
       <div class="jf-paper-meta hig-tabular-nums">
+        <span>机房：<strong>${escapeHtml(d.room_name)}${d.room_location ? `（${escapeHtml(d.room_location)}）` : ""}</strong></span>
         <span>日期：<strong>${escapeHtml(formatDateZh(d.inspection_date))}</strong>（${escapeHtml(d.inspection_time)} · ${escapeHtml(d.shift_label)}）</span>
         <span>星期：<strong>${escapeHtml(d.weekday)}</strong></span>
         <span>天气：<strong>${escapeHtml(d.weather || "未填")}</strong></span>
@@ -1283,6 +1385,7 @@ function renderDetailPaper(d) {
 
 async function openBatchPrintView() {
   const qs = new URLSearchParams();
+  if (state.filters.roomId) qs.set("room_id", state.filters.roomId);
   if (state.filters.month) qs.set("month", state.filters.month);
   qs.set("status", state.filters.status);
   if (state.filters.q.trim()) qs.set("q", state.filters.q.trim());
@@ -1291,7 +1394,9 @@ async function openBatchPrintView() {
   try {
     const res = await apiFetch(`/api/logs/batch-print?${qs.toString()}`);
     const items = res.items || [];
-    const scopeLabel = state.filters.month ? `${state.filters.month} 月度台账` : "全部筛选台账";
+    const selectedRoom = state.filters.roomId ? getRoomById(state.filters.roomId) : null;
+    const roomPrefix = selectedRoom ? `${selectedRoom.name} · ` : "";
+    const scopeLabel = state.filters.month ? `${roomPrefix}${state.filters.month} 月度台账` : `${roomPrefix}全部筛选台账`;
     $("batchPrintTitle").textContent = `${scopeLabel} · 批量 A4 打印预览`;
     $("batchPrintSubtitle").textContent = `共 ${items.length} 篇《机房日志》（按日期正序排列，打印时自动分页装订）`;
 
@@ -1458,10 +1563,11 @@ function clearLatestReadingHints() {
   });
 }
 
-async function loadLatestReadingHints() {
+async function loadLatestReadingHints(roomId = null) {
   clearLatestReadingHints();
+  const qs = roomId ? `?room_id=${encodeURIComponent(roomId)}` : "";
   try {
-    const res = await apiFetch("/api/logs/latest-readings");
+    const res = await apiFetch(`/api/logs/latest-readings${qs}`);
     if (!res?.found) return;
     const mapping = [
       ["env_temp", "fEnvTempMsg"],
@@ -1484,6 +1590,7 @@ async function loadLatestReadingHints() {
 }
 
 async function openEditorView(logId = null, presetDate = null) {
+  if (!state.rooms.length) await loadRooms();
   revokeNewPhotoUrls();
   state.editingLogId = logId;
   state.editorPhotos = [];
@@ -1495,6 +1602,9 @@ async function openEditorView(logId = null, presetDate = null) {
   $("fDateMsg").textContent = "";
   $("fDateMsg").removeAttribute("data-error");
   $("fDate").removeAttribute("aria-invalid");
+  $("fRoomMsg").textContent = "选择本次巡检的机房位置";
+  $("fRoomMsg").removeAttribute("data-error");
+  $("fRoom").removeAttribute("aria-invalid");
 
   const savedWm = localStorage.getItem("jf_watermark");
   $("watermarkSwitch").checked = savedWm === null ? true : savedWm === "1";
@@ -1508,6 +1618,9 @@ async function openEditorView(logId = null, presetDate = null) {
   if (logId === null) {
     $("editorTitle").textContent = presetDate ? `补录巡检日志（${presetDate}）` : "新增机房巡检日志";
     $("saveLogBtn").textContent = "保存日志";
+    const filterRoom = state.filters.roomId && getRoomById(state.filters.roomId)?.is_active ? state.filters.roomId : null;
+    const savedRoom = localStorage.getItem(roomStorageKey());
+    populateEditorRoomSelect(filterRoom || savedRoom);
     resetFormDefaults(presetDate);
 
     if (!presetDate) {
@@ -1522,17 +1635,21 @@ async function openEditorView(logId = null, presetDate = null) {
         }
       }
     }
+    // Ensure valid room selected after reset/draft
+    if (!$("fRoom").value) populateEditorRoomSelect(filterRoom || savedRoom);
     updateFormWeekday();
     renderEditorPhotos();
     setActiveView("editor", `巡检管理 / <strong>${presetDate ? `补录 ${escapeHtml(presetDate)}` : "新增巡检"}</strong>`);
-    checkDateDuplication($("fDate").value);
-    loadLatestReadingHints();
+    const curRoomId = $("fRoom").value;
+    checkDateDuplication($("fDate").value, curRoomId);
+    loadLatestReadingHints(curRoomId);
   } else {
     clearLatestReadingHints();
     try {
       const detail = await apiFetch(`/api/logs/${logId}`);
       $("editorTitle").textContent = `编辑巡检日志 #${detail.id}`;
       $("saveLogBtn").textContent = "保存修改";
+      populateEditorRoomSelect(detail.room_id, detail.room_id);
       populateFormFromData(detail, false);
       state.editorPhotos = (detail.photos || []).map((p) => ({
         kind: "existing",
@@ -1554,7 +1671,9 @@ async function openEditorView(logId = null, presetDate = null) {
 }
 
 function resetFormDefaults(presetDate = null) {
+  const prevRoomVal = $("fRoom").value;
   $("inspectionForm").reset();
+  if (prevRoomVal) $("fRoom").value = prevRoomVal;
   $("fDate").value = presetDate || todayDateStr();
   $("fTime").value = currentTimeStr();
   $("fShift").value = "日常巡检";
@@ -1583,7 +1702,12 @@ function collectFormPayload() {
   const form = $("inspectionForm");
   const payload = {};
   for (const el of form.elements) {
-    if (el.name) payload[el.name] = el.value.trim();
+    if (!el.name) continue;
+    if (el.name === "room_id") {
+      payload.room_id = el.value ? Number(el.value) : null;
+    } else {
+      payload[el.name] = el.value.trim();
+    }
   }
   for (const item of ALL_CHECKS) {
     payload[item.key] = state.checkValues[item.key] || item.ok;
@@ -1596,17 +1720,20 @@ function updateFormWeekday() {
   $("formWeekdayLabel").textContent = w ? `自动识别：${w}` : "请选择巡检日期";
 }
 
-async function checkDateDuplication(dateStr) {
+async function checkDateDuplication(dateStr, roomId = null) {
   if (state.editingLogId !== null || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
     $("sameDateBanner").hidden = true;
     return;
   }
+  const qs = new URLSearchParams({ date: dateStr });
+  if (roomId) qs.set("room_id", String(roomId));
   try {
-    const res = await apiFetch(`/api/logs/check-date?date=${encodeURIComponent(dateStr)}`);
+    const res = await apiFetch(`/api/logs/check-date?${qs.toString()}`);
     if (res.count > 0) {
       const latest = res.logs[0];
       state.existingDateLogId = latest.id;
-      $("sameDateBannerText").innerHTML = `<strong>当日已有 ${res.count} 条记录：</strong>最近一条为 ${escapeHtml(latest.inspection_time)}「${escapeHtml(latest.shift_label)}」（值班：${escapeHtml(latest.duty_officer)}）。常规巡检可直接查看，特殊情况可切换班次继续新增。`;
+      const roomLabel = latest.room_name ? `「${escapeHtml(latest.room_name)}」` : "";
+      $("sameDateBannerText").innerHTML = `<strong>${roomLabel}当日已有 ${res.count} 条记录：</strong>最近一条为 ${escapeHtml(latest.inspection_time)}「${escapeHtml(latest.shift_label)}」（值班：${escapeHtml(latest.duty_officer)}）。常规巡检可直接查看，特殊情况可切换班次继续新增。`;
       $("sameDateBanner").hidden = false;
     } else {
       state.existingDateLogId = null;
@@ -1623,8 +1750,9 @@ async function checkDateDuplication(dateStr) {
 function buildWatermarkText() {
   const dateStr = $("fDate")?.value || todayDateStr();
   const timeStr = $("fTime")?.value || currentTimeStr();
+  const roomName = getSelectedEditorRoomName();
   const officer = $("fDutyOfficer")?.value || state.user?.display_name || "值班员";
-  return `${dateStr} ${timeStr} · 值班：${officer} · 机房巡检`;
+  return `${dateStr} ${timeStr} · ${roomName} · 值班：${officer}`;
 }
 
 async function compressImageFile(file, { maxEdge = 1920, quality = 0.82, watermarkText = "" } = {}) {
@@ -1784,6 +1912,14 @@ async function submitInspectionForm(event) {
   event.preventDefault();
   const payload = collectFormPayload();
 
+  if (!payload.room_id) {
+    $("fRoom").setAttribute("aria-invalid", "true");
+    $("fRoomMsg").textContent = "请选择本次巡检的机房位置";
+    $("fRoomMsg").setAttribute("data-error", "true");
+    $("fRoom").focus();
+    return;
+  }
+
   if (!/^\d{4}-\d{2}-\d{2}$/.test(payload.inspection_date)) {
     $("fDate").setAttribute("aria-invalid", "true");
     $("fDateMsg").textContent = "请选择有效的巡检日期";
@@ -1809,6 +1945,7 @@ async function submitInspectionForm(event) {
     let savedLog;
     const wasCreate = state.editingLogId === null;
     if (wasCreate) {
+      if (payload.room_id) localStorage.setItem(roomStorageKey(), String(payload.room_id));
       savedLog = await apiFetch("/api/logs", { method: "POST", body: payload });
       // Promote to edit mode immediately so if photo upload fails partway, retry will update instead of duplicating
       state.editingLogId = savedLog.id;
@@ -1883,32 +2020,142 @@ async function submitInspectionForm(event) {
 }
 
 // ===========================================================================
-// Delete Log (Plan B Destructive Confirmation)
+// Plan B Destructive Confirmation (Log / Empty Room)
 // ===========================================================================
 function promptDeleteLog(logId, label) {
-  state.pendingDeleteLogId = logId;
+  state.pendingDeleteTarget = { type: "log", id: logId };
+  $("deleteModalTitle").textContent = "删除巡检日志";
   $("deleteModalDesc").textContent = `确定要永久删除「${label}」的巡检日志及其所有现场照片吗？此操作无法撤销。`;
   openModal("deleteConfirmBackdrop", $("deleteCancelBtn"));
 }
 
-async function executeDeleteLog() {
-  const id = state.pendingDeleteLogId;
-  if (!id) return;
+function promptDeleteRoom(room) {
+  state.pendingDeleteTarget = { type: "room", id: room.id };
+  $("deleteModalTitle").textContent = "删除机房位置";
+  $("deleteModalDesc").textContent = `确定要永久删除空闲机房「${room.name}」吗？此操作无法撤销。`;
+  openModal("deleteConfirmBackdrop", $("deleteCancelBtn"));
+}
+
+async function executeDeleteTarget() {
+  const target = state.pendingDeleteTarget;
+  if (!target) return;
   const btn = $("deleteConfirmBtn");
   btn.setAttribute("aria-busy", "true");
   btn.disabled = true;
   try {
-    await apiFetch(`/api/logs/${id}`, { method: "DELETE" });
-    closeModal("deleteConfirmBackdrop");
-    showToast("巡检日志已删除", "success");
-    navigateTo("#journal", true);
+    if (target.type === "log") {
+      await apiFetch(`/api/logs/${target.id}`, { method: "DELETE" });
+      closeModal("deleteConfirmBackdrop");
+      showToast("巡检日志已删除", "success");
+      navigateTo("#journal", true);
+    } else if (target.type === "room") {
+      await apiFetch(`/api/rooms/${target.id}`, { method: "DELETE" });
+      closeModal("deleteConfirmBackdrop");
+      showToast("机房位置已删除", "success");
+      await loadRooms();
+      await loadRoomsView();
+    }
   } catch (err) {
     showToast(err.message, "destructive");
   } finally {
     btn.removeAttribute("aria-busy");
     btn.disabled = false;
-    state.pendingDeleteLogId = null;
+    state.pendingDeleteTarget = null;
   }
+}
+
+// ===========================================================================
+// Rooms Management (Admin Only)
+// ===========================================================================
+async function loadRoomsView() {
+  if (state.user?.role !== "admin") return;
+  setActiveView("rooms", `系统管理 / <strong>机房管理</strong>`);
+  await loadRooms();
+  renderRoomsTable(state.rooms);
+}
+
+function renderRoomsTable(rooms) {
+  const tbody = $("roomsTableBody");
+  if (!rooms.length) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--hig-text-secondary);height:84px;">暂无机房配置</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rooms
+    .map((r) => {
+      const statusBadge = r.is_active
+        ? `<span class="hig-badge" data-variant="success">启用</span>`
+        : `<span class="hig-badge" data-variant="destructive">已停用</span>`;
+      const canDelete = r.log_count === 0;
+      return `
+        <tr>
+          <td class="hig-col-num">${r.sort_order}</td>
+          <td class="hig-col-ellipsis"><strong>${escapeHtml(r.name)}</strong></td>
+          <td class="hig-col-ellipsis hig-caption">${escapeHtml(r.location || "—")}</td>
+          <td class="hig-col-num">${r.log_count}</td>
+          <td>${statusBadge}</td>
+          <td>
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="ghost" data-size="sm" data-r-edit="${r.id}">编辑</button>
+              <button type="button" class="hig-btn" data-variant="ghost" data-size="sm" data-r-toggle="${r.id}">${r.is_active ? "停用" : "启用"}</button>
+              ${
+                canDelete
+                  ? `<button type="button" class="hig-btn" data-variant="ghost" data-size="sm" data-r-del="${r.id}">删除</button>`
+                  : ""
+              }
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("[data-r-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const r = rooms.find((x) => x.id === Number(btn.getAttribute("data-r-edit")));
+      if (r) openRoomModal(r);
+    });
+  });
+  tbody.querySelectorAll("[data-r-toggle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const r = rooms.find((x) => x.id === Number(btn.getAttribute("data-r-toggle")));
+      if (!r) return;
+      try {
+        await apiFetch(`/api/rooms/${r.id}`, { method: "PATCH", body: { is_active: !r.is_active } });
+        showToast(r.is_active ? `已停用机房「${r.name}」` : `已启用机房「${r.name}」`, "success");
+        await loadRoomsView();
+      } catch (err) {
+        showToast(err.message, "destructive");
+      }
+    });
+  });
+  tbody.querySelectorAll("[data-r-del]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const r = rooms.find((x) => x.id === Number(btn.getAttribute("data-r-del")));
+      if (r) promptDeleteRoom(r);
+    });
+  });
+}
+
+function openRoomModal(room = null) {
+  state.editingRoomId = room ? room.id : null;
+  $("roomForm").reset();
+  $("rNameMsg").textContent = "显示在填报下拉框与《机房日志》抬头中";
+  $("rNameMsg").removeAttribute("data-error");
+  $("rLocationMsg").textContent = "";
+  $("rLocationMsg").removeAttribute("data-error");
+
+  if (room) {
+    $("roomModalTitle").textContent = `编辑机房 · ${room.name}`;
+    $("roomSaveBtn").textContent = "保存机房";
+    $("rName").value = room.name;
+    $("rLocation").value = room.location || "";
+    $("rSortOrder").value = String(room.sort_order ?? 0);
+  } else {
+    $("roomModalTitle").textContent = "新增机房位置";
+    $("roomSaveBtn").textContent = "创建机房";
+    $("rSortOrder").value = String(state.rooms.length * 10);
+  }
+  openModal("roomModalBackdrop", $("rName"));
 }
 
 // ===========================================================================
@@ -2107,6 +2354,7 @@ function wireEvents() {
       state.user = res.user;
       $("loginPassword").value = "";
       showAppShell();
+      await loadRooms();
       const targetHash = state.pendingHash || window.location.hash || "#journal";
       state.pendingHash = "";
       navigateTo(targetHash, true);
@@ -2141,6 +2389,7 @@ function wireEvents() {
       const target = el.getAttribute("data-nav");
       if (target === "journal") navigateTo("#journal");
       else if (target === "editor") navigateTo("#create");
+      else if (target === "rooms") navigateTo("#rooms");
       else if (target === "users") navigateTo("#users");
     });
   });
@@ -2154,6 +2403,10 @@ function wireEvents() {
   });
 
   $("mobileAccountBtn").addEventListener("click", () => openModal("mobileAccountBackdrop"));
+  $("drawerRoomsBtn").addEventListener("click", () => {
+    closeModal("mobileAccountBackdrop");
+    navigateTo("#rooms");
+  });
   $("drawerUsersBtn").addEventListener("click", () => {
     closeModal("mobileAccountBackdrop");
     navigateTo("#users");
@@ -2179,6 +2432,13 @@ function wireEvents() {
   });
 
   // Filters
+  $("filterRoom").addEventListener("change", () => {
+    state.filters.roomId = $("filterRoom").value;
+    state.filters.date = "";
+    state.filters.page = 1;
+    $("missedDayBanner").hidden = true;
+    refreshJournalWorkspace();
+  });
   $("filterMonth").value = state.filters.month;
   $("filterMonth").addEventListener("change", () => {
     state.filters.month = $("filterMonth").value;
@@ -2212,11 +2472,13 @@ function wireEvents() {
   });
 
   $("resetFilterBtn").addEventListener("click", () => {
+    state.filters.roomId = "";
     state.filters.month = currentMonthStr();
     state.filters.date = "";
     state.filters.status = "all";
     state.filters.q = "";
     state.filters.page = 1;
+    $("filterRoom").value = "";
     $("filterMonth").value = state.filters.month;
     $("filterStatus").value = "all";
     $("filterSearch").value = "";
@@ -2236,6 +2498,7 @@ function wireEvents() {
 
   $("exportCsvBtn").addEventListener("click", () => {
     const qs = new URLSearchParams();
+    if (state.filters.roomId) qs.set("room_id", state.filters.roomId);
     if (state.filters.month) qs.set("month", state.filters.month);
     qs.set("status", state.filters.status);
     if (state.filters.q.trim()) qs.set("q", state.filters.q.trim());
@@ -2256,7 +2519,7 @@ function wireEvents() {
       promptDeleteLog(state.currentDetail.id, `${state.currentDetail.inspection_date} ${state.currentDetail.shift_label}`);
     }
   });
-  $("deleteConfirmBtn").addEventListener("click", executeDeleteLog);
+  $("deleteConfirmBtn").addEventListener("click", executeDeleteTarget);
 
   // Abnormal resolution submit
   $("resolveForm").addEventListener("submit", async (e) => {
@@ -2308,9 +2571,22 @@ function wireEvents() {
     localStorage.setItem("jf_watermark", $("watermarkSwitch").checked ? "1" : "0");
   });
 
+  $("fRoom").addEventListener("change", () => {
+    const rid = $("fRoom").value;
+    $("fRoom").removeAttribute("aria-invalid");
+    $("fRoomMsg").textContent = "选择本次巡检的机房位置";
+    $("fRoomMsg").removeAttribute("data-error");
+    if (rid && state.editingLogId === null) {
+      localStorage.setItem(roomStorageKey(), rid);
+      checkDateDuplication($("fDate").value, rid);
+      loadLatestReadingHints(rid);
+    }
+    saveDraftDebounced();
+  });
+
   $("fDate").addEventListener("change", () => {
     updateFormWeekday();
-    checkDateDuplication($("fDate").value);
+    checkDateDuplication($("fDate").value, $("fRoom").value);
     saveDraftDebounced();
   });
   $("inspectionForm").addEventListener("input", saveDraftDebounced);
@@ -2375,6 +2651,49 @@ function wireEvents() {
     } catch (err) {
       $("pwdCurrentMsg").textContent = err.message;
       $("pwdCurrentMsg").setAttribute("data-error", "true");
+    } finally {
+      btn.removeAttribute("aria-busy");
+      btn.disabled = false;
+    }
+  });
+
+  // Admin room create/edit
+  $("openCreateRoomBtn").addEventListener("click", () => openRoomModal(null));
+  $("roomForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("rNameMsg").textContent = "显示在填报下拉框与《机房日志》抬头中";
+    $("rNameMsg").removeAttribute("data-error");
+    const name = $("rName").value.trim();
+    const location = $("rLocation").value.trim();
+    const sort_order = Number($("rSortOrder").value || 0);
+    if (!name) {
+      $("rNameMsg").textContent = "请输入机房名称";
+      $("rNameMsg").setAttribute("data-error", "true");
+      $("rName").focus();
+      return;
+    }
+    const btn = $("roomSaveBtn");
+    btn.setAttribute("aria-busy", "true");
+    btn.disabled = true;
+    try {
+      if (state.editingRoomId === null) {
+        await apiFetch("/api/rooms", {
+          method: "POST",
+          body: { name, location, sort_order },
+        });
+        showToast(`机房「${name}」已创建`, "success");
+      } else {
+        await apiFetch(`/api/rooms/${state.editingRoomId}`, {
+          method: "PATCH",
+          body: { name, location, sort_order },
+        });
+        showToast(`机房「${name}」已更新`, "success");
+      }
+      closeModal("roomModalBackdrop");
+      await loadRoomsView();
+    } catch (err) {
+      $("rNameMsg").textContent = err.message || "保存失败";
+      $("rNameMsg").setAttribute("data-error", "true");
     } finally {
       btn.removeAttribute("aria-busy");
       btn.disabled = false;
@@ -2482,6 +2801,7 @@ async function initApp() {
     const res = await apiFetch("/api/auth/me");
     state.user = res.user;
     showAppShell();
+    await loadRooms();
     if (!window.location.hash) {
       navigateTo("#journal", true);
     } else {

@@ -83,7 +83,62 @@ class UserResetPasswordRequest(BaseModel):
     new_password: str = Field(..., min_length=6, max_length=128)
 
 
+class RoomOut(BaseModel):
+    id: int
+    name: str
+    location: str
+    sort_order: int
+    is_active: bool
+    log_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class RoomCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    location: str = Field(default="", max_length=128)
+    sort_order: int = Field(default=0, ge=-9999, le=9999)
+
+    @field_validator("name")
+    @classmethod
+    def validate_room_name(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("机房名称不能为空")
+        return v
+
+    @field_validator("location")
+    @classmethod
+    def strip_location(cls, v: str) -> str:
+        return v.strip()
+
+
+class RoomUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    location: str | None = Field(default=None, max_length=128)
+    sort_order: int | None = Field(default=None, ge=-9999, le=9999)
+    is_active: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_room_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            raise ValueError("机房名称不能为空")
+        return v
+
+    @field_validator("location")
+    @classmethod
+    def strip_location(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return v.strip()
+
+
 class LogPayload(BaseModel):
+    room_id: int | None = Field(default=None, ge=1)
     inspection_date: str = Field(..., description="YYYY-MM-DD")
     inspection_time: str = Field(default="09:00", description="HH:MM")
     shift_label: str = Field(default="日常巡检", max_length=32)
@@ -202,6 +257,9 @@ class PhotoOut(BaseModel):
 
 class LogSummaryOut(BaseModel):
     id: int
+    room_id: int
+    room_name: str
+    room_location: str
     inspection_date: str
     inspection_time: str
     shift_label: str
@@ -233,6 +291,9 @@ class LogSummaryOut(BaseModel):
 
 class LogDetailOut(LogPayload):
     id: int
+    room_id: int
+    room_name: str
+    room_location: str
     weekday: str
     duty_officer: str
     abnormal_count: int

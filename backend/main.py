@@ -20,6 +20,9 @@ from backend.schemas import (
     PasswordChangeRequest,
     PhotoCaptionUpdate,
     ResolveLogRequest,
+    RoomCreateRequest,
+    RoomOut,
+    RoomUpdateRequest,
     UserCreateRequest,
     UserOut,
     UserResetPasswordRequest,
@@ -70,6 +73,46 @@ def row_to_user_out(row: sqlite3.Row) -> UserOut:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def row_to_room_out(row: sqlite3.Row) -> RoomOut:
+    return RoomOut(
+        id=row["id"],
+        name=row["name"],
+        location=row["location"],
+        sort_order=row["sort_order"],
+        is_active=bool(row["is_active"]),
+        log_count=row["log_count"] if "log_count" in row.keys() else 0,
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+    )
+
+
+def resolve_room_id_for_write(
+    conn: sqlite3.Connection,
+    requested_room_id: int | None,
+    existing_room_id: int | None = None,
+) -> int:
+    """Resolve and validate target room_id for create/update operations."""
+    if requested_room_id is None:
+        if existing_room_id is not None:
+            return existing_room_id
+        fallback = conn.execute(
+            "SELECT id FROM rooms WHERE is_active = 1 ORDER BY sort_order ASC, id ASC LIMIT 1"
+        ).fetchone()
+        if not fallback:
+            fallback = conn.execute("SELECT id FROM rooms ORDER BY sort_order ASC, id ASC LIMIT 1").fetchone()
+        if not fallback:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="系统尚未配置可用机房，请联系管理员")
+        return fallback["id"]
+
+    room = conn.execute("SELECT id, is_active FROM rooms WHERE id = ?", (requested_room_id,)).fetchone()
+    if not room:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="所选机房不存在")
+    # Allow keeping existing room when editing a historical log even if that room was later disabled
+    if not room["is_active"] and requested_room_id != existing_room_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="所选机房已停用，请选择其他启用机房")
+    return room["id"]
 
 
 def set_session_cookie(response: Response, raw_token: str, days: int) -> None:
@@ -129,9 +172,11 @@ def build_log_detail(conn: sqlite3.Connection, log_id: int, current_user: sqlite
     row = conn.execute(
         """
         SELECT l.*, u.username AS author_username, u.display_name AS author_name,
-               ru.display_name AS resolved_by_name
+               ru.display_name AS resolved_by_name,
+               rm.name AS room_name, rm.location AS room_location
         FROM inspection_logs l
         JOIN users u ON u.id = l.created_by
+        JOIN rooms rm ON rm.id = l.room_id
         LEFT JOIN users ru ON ru.id = l.resolved_by
         WHERE l.id = ?
         """,
@@ -343,6 +388,125 @@ def reset_user_password(
 
 
 # ---------------------------------------------------------------------------
+# Room Management Routes (List: Authenticated | Mutate: Admin Only)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/rooms")
+def list_rooms(
+    include_inactive: bool = Query(default=False),
+    _current_user: sqlite3.Row = Depends(get_current_user),
+):
+    where_sql = "" if include_inactive else "WHERE rm.is_active = 1"
+    with db_session() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT rm.*,
+                   (SELECT COUNT(*) FROM inspection_logs l WHERE l.room_id = rm.id) AS log_count
+            FROM rooms rm
+            {where_sql}
+            ORDER BY rm.sort_order ASC, rm.id ASC
+            """
+        ).fetchall()
+    items = [row_to_room_out(r) for r in rows]
+    return {"items": items, "total": len(items)}
+
+
+@app.post("/api/rooms", status_code=status.HTTP_201_CREATED, response_model=RoomOut)
+def create_room(payload: RoomCreateRequest, _admin: sqlite3.Row = Depends(require_admin)):
+    ts = now_iso()
+    with db_session() as conn:
+        dup = conn.execute("SELECT id FROM rooms WHERE lower(name) = lower(?)", (payload.name,)).fetchone()
+        if dup:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该机房名称已存在")
+        cur = conn.execute(
+            """
+            INSERT INTO rooms (name, location, sort_order, is_active, created_at, updated_at)
+            VALUES (?, ?, ?, 1, ?, ?)
+            """,
+            (payload.name, payload.location, payload.sort_order, ts, ts),
+        )
+        row = conn.execute(
+            "SELECT rm.*, 0 AS log_count FROM rooms rm WHERE rm.id = ?",
+            (cur.lastrowid,),
+        ).fetchone()
+    return row_to_room_out(row)
+
+
+@app.patch("/api/rooms/{room_id}", response_model=RoomOut)
+def update_room(
+    room_id: int,
+    payload: RoomUpdateRequest,
+    _admin: sqlite3.Row = Depends(require_admin),
+):
+    with db_session() as conn:
+        target = conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
+        if not target:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="机房不存在")
+
+        new_name = payload.name if payload.name is not None else target["name"]
+        new_loc = payload.location if payload.location is not None else target["location"]
+        new_sort = payload.sort_order if payload.sort_order is not None else target["sort_order"]
+        new_active = payload.is_active if payload.is_active is not None else bool(target["is_active"])
+
+        if new_name.lower() != target["name"].lower():
+            dup = conn.execute(
+                "SELECT id FROM rooms WHERE lower(name) = lower(?) AND id != ?",
+                (new_name, room_id),
+            ).fetchone()
+            if dup:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该机房名称已存在")
+
+        if bool(target["is_active"]) and not new_active:
+            other_active = conn.execute(
+                "SELECT COUNT(*) FROM rooms WHERE is_active = 1 AND id != ?",
+                (room_id,),
+            ).fetchone()[0]
+            if other_active == 0:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="系统至少需要保留一个启用状态的机房")
+
+        conn.execute(
+            """
+            UPDATE rooms
+            SET name = ?, location = ?, sort_order = ?, is_active = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (new_name, new_loc, new_sort, 1 if new_active else 0, now_iso(), room_id),
+        )
+        row = conn.execute(
+            """
+            SELECT rm.*,
+                   (SELECT COUNT(*) FROM inspection_logs l WHERE l.room_id = rm.id) AS log_count
+            FROM rooms rm WHERE rm.id = ?
+            """,
+            (room_id,),
+        ).fetchone()
+    return row_to_room_out(row)
+
+
+@app.delete("/api/rooms/{room_id}")
+def delete_room(room_id: int, _admin: sqlite3.Row = Depends(require_admin)):
+    with db_session() as conn:
+        target = conn.execute("SELECT * FROM rooms WHERE id = ?", (room_id,)).fetchone()
+        if not target:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="机房不存在")
+        log_count = conn.execute("SELECT COUNT(*) FROM inspection_logs WHERE room_id = ?", (room_id,)).fetchone()[0]
+        if log_count > 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"该机房已关联 {log_count} 条巡检日志，不可删除，请改用「停用」",
+            )
+        if bool(target["is_active"]):
+            other_active = conn.execute(
+                "SELECT COUNT(*) FROM rooms WHERE is_active = 1 AND id != ?",
+                (room_id,),
+            ).fetchone()[0]
+            if other_active == 0:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="系统至少需要保留一个启用状态的机房")
+        conn.execute("DELETE FROM rooms WHERE id = ?", (room_id,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
 # Inspection Logs Routes
 # ---------------------------------------------------------------------------
 
@@ -351,9 +515,13 @@ def build_log_filter_sql(
     date: str | None,
     status_filter: str,
     q: str | None,
+    room_id: int | None = None,
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
+    if room_id is not None:
+        clauses.append("l.room_id = ?")
+        params.append(room_id)
     if date:
         clauses.append("l.inspection_date = ?")
         params.append(date.strip())
@@ -372,9 +540,10 @@ def build_log_filter_sql(
         like = f"%{q.strip()}%"
         clauses.append(
             "(l.duty_officer LIKE ? OR l.important_events LIKE ? OR l.shift_label LIKE ? "
-            "OR l.weather LIKE ? OR u.display_name LIKE ? OR l.inspection_date LIKE ?)"
+            "OR l.weather LIKE ? OR u.display_name LIKE ? OR l.inspection_date LIKE ? "
+            "OR rm.name LIKE ? OR rm.location LIKE ?)"
         )
-        params.extend([like, like, like, like, like, like])
+        params.extend([like, like, like, like, like, like, like, like])
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return where_sql, params
 
@@ -382,42 +551,58 @@ def build_log_filter_sql(
 @app.get("/api/logs/check-date")
 def check_date_logs(
     date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    room_id: int | None = Query(default=None, ge=1),
     _current_user: sqlite3.Row = Depends(get_current_user),
 ):
+    clauses = ["l.inspection_date = ?"]
+    params: list[Any] = [date]
+    if room_id is not None:
+        clauses.append("l.room_id = ?")
+        params.append(room_id)
     with db_session() as conn:
         rows = conn.execute(
-            """
-            SELECT id, inspection_time, shift_label, duty_officer, abnormal_count
-            FROM inspection_logs
-            WHERE inspection_date = ?
-            ORDER BY inspection_time DESC, id DESC
+            f"""
+            SELECT l.id, l.room_id, rm.name AS room_name, l.inspection_time,
+                   l.shift_label, l.duty_officer, l.abnormal_count
+            FROM inspection_logs l
+            JOIN rooms rm ON rm.id = l.room_id
+            WHERE {' AND '.join(clauses)}
+            ORDER BY l.inspection_time DESC, l.id DESC
             """,
-            (date,),
+            params,
         ).fetchall()
     return {
         "date": date,
+        "room_id": room_id,
         "count": len(rows),
         "logs": [dict(r) for r in rows],
     }
 
 
 @app.get("/api/logs/latest-readings")
-def get_latest_readings(_current_user: sqlite3.Row = Depends(get_current_user)):
+def get_latest_readings(
+    room_id: int | None = Query(default=None, ge=1),
+    _current_user: sqlite3.Row = Depends(get_current_user),
+):
     """Return latest non-empty environmental & power meter readings as form reference hints."""
     fields = ("env_temp", "env_humidity", "power_voltage", "power_current", "power_meter")
-    result: dict[str, Any] = {"found": False, "inspection_date": None}
+    result: dict[str, Any] = {"found": False, "room_id": room_id, "inspection_date": None}
     for f in fields:
         result[f] = ""
         result[f"{f}_date"] = None
 
+    where_sql = "WHERE room_id = ?" if room_id is not None else ""
+    params: list[Any] = [room_id] if room_id is not None else []
     with db_session() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT inspection_date, env_temp, env_humidity, power_voltage, power_current, power_meter
             FROM inspection_logs
+            {where_sql}
             ORDER BY inspection_date DESC, inspection_time DESC, id DESC
             LIMIT 30
-            """
+            """,
+            params,
         ).fetchall()
 
     for row in rows:
@@ -435,18 +620,24 @@ def get_latest_readings(_current_user: sqlite3.Row = Depends(get_current_user)):
 @app.get("/api/logs/calendar")
 def get_calendar_summary(
     month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
+    room_id: int | None = Query(default=None, ge=1),
     _current_user: sqlite3.Row = Depends(get_current_user),
 ):
     """Aggregate per-day inspection check-in status for the monthly calendar grid."""
+    clauses = ["inspection_date LIKE ?"]
+    params: list[Any] = [f"{month}-%"]
+    if room_id is not None:
+        clauses.append("room_id = ?")
+        params.append(room_id)
     with db_session() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT id, inspection_date, abnormal_count, resolution_status
             FROM inspection_logs
-            WHERE inspection_date LIKE ?
+            WHERE {' AND '.join(clauses)}
             ORDER BY inspection_date ASC, inspection_time DESC, id DESC
             """,
-            (f"{month}-%",),
+            params,
         ).fetchall()
 
     days: dict[str, dict[str, Any]] = {}
@@ -470,43 +661,61 @@ def get_calendar_summary(
         elif r["resolution_status"] == "resolved":
             entry["resolved_count"] += 1
 
-    return {"month": month, "days": days}
+    return {"month": month, "room_id": room_id, "days": days}
 
 
 @app.get("/api/logs/trends")
 def get_logs_trends(
     month: str | None = Query(default=None),
+    room_id: int | None = Query(default=None, ge=1),
     _current_user: sqlite3.Row = Depends(get_current_user),
 ):
     """Return chronologically sorted parsed temperature, humidity, and power meter series."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if room_id is not None:
+        clauses.append("l.room_id = ?")
+        params.append(room_id)
+
     with db_session() as conn:
         if month and month.strip():
+            clauses.append("l.inspection_date LIKE ?")
+            params.append(f"{month.strip()}-%")
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
             rows = conn.execute(
-                """
-                SELECT id, inspection_date, inspection_time, env_temp, env_humidity, power_meter, abnormal_count
-                FROM inspection_logs
-                WHERE inspection_date LIKE ?
-                ORDER BY inspection_date ASC, inspection_time ASC, id ASC
+                f"""
+                SELECT l.id, l.room_id, rm.name AS room_name, l.inspection_date, l.inspection_time,
+                       l.env_temp, l.env_humidity, l.power_meter, l.abnormal_count
+                FROM inspection_logs l
+                JOIN rooms rm ON rm.id = l.room_id
+                {where_sql}
+                ORDER BY l.inspection_date ASC, l.inspection_time ASC, l.id ASC
                 """,
-                (f"{month.strip()}-%",),
+                params,
             ).fetchall()
         else:
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
             raw = conn.execute(
-                """
-                SELECT id, inspection_date, inspection_time, env_temp, env_humidity, power_meter, abnormal_count
-                FROM inspection_logs
-                ORDER BY inspection_date DESC, inspection_time DESC, id DESC
+                f"""
+                SELECT l.id, l.room_id, rm.name AS room_name, l.inspection_date, l.inspection_time,
+                       l.env_temp, l.env_humidity, l.power_meter, l.abnormal_count
+                FROM inspection_logs l
+                JOIN rooms rm ON rm.id = l.room_id
+                {where_sql}
+                ORDER BY l.inspection_date DESC, l.inspection_time DESC, l.id DESC
                 LIMIT 31
-                """
+                """,
+                params,
             ).fetchall()
             rows = list(reversed(raw))
 
-    return {"month": month or "", "points": build_trend_points(rows)}
+    return {"month": month or "", "room_id": room_id, "points": build_trend_points(rows)}
 
 
 @app.get("/api/logs/batch-print")
 def get_batch_print_logs(
     month: str | None = Query(default=None),
+    room_id: int | None = Query(default=None, ge=1),
     status_filter: str = Query(
         default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
     ),
@@ -515,7 +724,7 @@ def get_batch_print_logs(
     current_user: sqlite3.Row = Depends(get_current_user),
 ):
     """Return up to 100 full inspection logs (with photos) for monthly A4 binder printing."""
-    where_sql, params = build_log_filter_sql(month, None, status_filter, q)
+    where_sql, params = build_log_filter_sql(month, None, status_filter, q, room_id)
     dir_sql = "ASC" if order == "asc" else "DESC"
     with db_session() as conn:
         rows = conn.execute(
@@ -523,6 +732,7 @@ def get_batch_print_logs(
             SELECT l.id
             FROM inspection_logs l
             JOIN users u ON u.id = l.created_by
+            JOIN rooms rm ON rm.id = l.room_id
             {where_sql}
             ORDER BY l.inspection_date {dir_sql}, l.inspection_time {dir_sql}, l.id {dir_sql}
             LIMIT 100
@@ -531,26 +741,28 @@ def get_batch_print_logs(
         ).fetchall()
         items = [build_log_detail(conn, r["id"], current_user) for r in rows]
 
-    return {"month": month or "", "total": len(items), "items": items}
+    return {"month": month or "", "room_id": room_id, "total": len(items), "items": items}
 
 
 @app.get("/api/logs/export.csv")
 def export_logs_csv(
     month: str | None = Query(default=None),
+    room_id: int | None = Query(default=None, ge=1),
     status_filter: str = Query(
         default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
     ),
     q: str | None = Query(default=None),
     _current_user: sqlite3.Row = Depends(get_current_user),
 ):
-    where_sql, params = build_log_filter_sql(month, None, status_filter, q)
+    where_sql, params = build_log_filter_sql(month, None, status_filter, q, room_id)
     with db_session() as conn:
         rows = conn.execute(
             f"""
-            SELECT l.*, u.username AS author_username,
+            SELECT l.*, u.username AS author_username, rm.name AS room_name,
                    (SELECT COUNT(*) FROM inspection_photos p WHERE p.log_id = l.id) AS photo_count
             FROM inspection_logs l
             JOIN users u ON u.id = l.created_by
+            JOIN rooms rm ON rm.id = l.room_id
             {where_sql}
             ORDER BY l.inspection_date DESC, l.inspection_time DESC, l.id DESC
             """,
@@ -571,6 +783,7 @@ def export_logs_csv(
 def list_logs(
     month: str | None = Query(default=None),
     date: str | None = Query(default=None),
+    room_id: int | None = Query(default=None, ge=1),
     status_filter: str = Query(
         default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
     ),
@@ -579,13 +792,19 @@ def list_logs(
     page_size: int = Query(default=20, ge=1, le=100),
     current_user: sqlite3.Row = Depends(get_current_user),
 ):
-    where_sql, params = build_log_filter_sql(month, date, status_filter, q)
+    where_sql, params = build_log_filter_sql(month, date, status_filter, q, room_id)
     today_str = datetime.now().strftime("%Y-%m-%d")
     offset = (page - 1) * page_size
 
     with db_session() as conn:
         total = conn.execute(
-            f"SELECT COUNT(*) FROM inspection_logs l JOIN users u ON u.id = l.created_by {where_sql}",
+            f"""
+            SELECT COUNT(*)
+            FROM inspection_logs l
+            JOIN users u ON u.id = l.created_by
+            JOIN rooms rm ON rm.id = l.room_id
+            {where_sql}
+            """,
             params,
         ).fetchone()[0]
 
@@ -598,22 +817,31 @@ def list_logs(
                 COALESCE(SUM((SELECT COUNT(*) FROM inspection_photos p WHERE p.log_id = l.id)), 0) AS photo_count
             FROM inspection_logs l
             JOIN users u ON u.id = l.created_by
+            JOIN rooms rm ON rm.id = l.room_id
             {where_sql}
             """,
             params,
         ).fetchone()
 
-        today_count = conn.execute(
-            "SELECT COUNT(*) FROM inspection_logs WHERE inspection_date = ?",
-            (today_str,),
-        ).fetchone()[0]
+        if room_id is not None:
+            today_count = conn.execute(
+                "SELECT COUNT(*) FROM inspection_logs WHERE inspection_date = ? AND room_id = ?",
+                (today_str, room_id),
+            ).fetchone()[0]
+        else:
+            today_count = conn.execute(
+                "SELECT COUNT(*) FROM inspection_logs WHERE inspection_date = ?",
+                (today_str,),
+            ).fetchone()[0]
 
         rows = conn.execute(
             f"""
             SELECT l.*, u.username AS author_username, u.display_name AS author_name,
-                   ru.display_name AS resolved_by_name
+                   ru.display_name AS resolved_by_name,
+                   rm.name AS room_name, rm.location AS room_location
             FROM inspection_logs l
             JOIN users u ON u.id = l.created_by
+            JOIN rooms rm ON rm.id = l.room_id
             LEFT JOIN users ru ON ru.id = l.resolved_by
             {where_sql}
             ORDER BY l.inspection_date DESC, l.inspection_time DESC, l.id DESC
@@ -646,6 +874,9 @@ def list_logs(
         items.append(
             {
                 "id": r["id"],
+                "room_id": r["room_id"],
+                "room_name": r["room_name"],
+                "room_location": r["room_location"],
                 "inspection_date": r["inspection_date"],
                 "inspection_time": r["inspection_time"],
                 "shift_label": r["shift_label"],
@@ -757,31 +988,33 @@ def create_log(payload: LogPayload, current_user: sqlite3.Row = Depends(get_curr
     resolution_status = "pending" if abnormal_count > 0 else "none"
     ts = now_iso()
 
-    cols = [
-        *LOG_DATA_FIELDS,
-        "weekday",
-        "duty_officer",
-        "abnormal_count",
-        "resolution_status",
-        "created_by",
-        "updated_by",
-        "created_at",
-        "updated_at",
-    ]
-    values = [
-        *(data[f] for f in LOG_DATA_FIELDS),
-        weekday,
-        duty_officer,
-        abnormal_count,
-        resolution_status,
-        current_user["id"],
-        current_user["id"],
-        ts,
-        ts,
-    ]
-    placeholders = ",".join("?" for _ in cols)
-
     with db_session() as conn:
+        resolved_room_id = resolve_room_id_for_write(conn, payload.room_id)
+        cols = [
+            "room_id",
+            *LOG_DATA_FIELDS,
+            "weekday",
+            "duty_officer",
+            "abnormal_count",
+            "resolution_status",
+            "created_by",
+            "updated_by",
+            "created_at",
+            "updated_at",
+        ]
+        values = [
+            resolved_room_id,
+            *(data[f] for f in LOG_DATA_FIELDS),
+            weekday,
+            duty_officer,
+            abnormal_count,
+            resolution_status,
+            current_user["id"],
+            current_user["id"],
+            ts,
+            ts,
+        ]
+        placeholders = ",".join("?" for _ in cols)
         cur = conn.execute(f"INSERT INTO inspection_logs ({','.join(cols)}) VALUES ({placeholders})", values)
         return build_log_detail(conn, cur.lastrowid, current_user)
 
@@ -801,6 +1034,7 @@ def update_log(log_id: int, payload: LogPayload, current_user: sqlite3.Row = Dep
         if not can_modify_log(existing, current_user):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅日志创建人或管理员可编辑")
 
+        resolved_room_id = resolve_room_id_for_write(conn, payload.room_id, existing["room_id"])
         data = payload.model_dump()
         if current_user["role"] == "admin" and payload.duty_officer and payload.duty_officer.strip():
             duty_officer = payload.duty_officer.strip()
@@ -827,6 +1061,7 @@ def update_log(log_id: int, payload: LogPayload, current_user: sqlite3.Row = Dep
         ts = now_iso()
 
         set_cols = [
+            "room_id",
             *LOG_DATA_FIELDS,
             "weekday",
             "duty_officer",
@@ -840,6 +1075,7 @@ def update_log(log_id: int, payload: LogPayload, current_user: sqlite3.Row = Dep
         ]
         set_clause = ", ".join(f"{c} = ?" for c in set_cols)
         values = [
+            resolved_room_id,
             *(data[f] for f in LOG_DATA_FIELDS),
             weekday,
             duty_officer,

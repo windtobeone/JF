@@ -36,8 +36,21 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
+CREATE TABLE IF NOT EXISTS rooms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    location TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rooms_sort ON rooms(sort_order ASC, id ASC);
+
 CREATE TABLE IF NOT EXISTS inspection_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id INTEGER NOT NULL DEFAULT 1,
     inspection_date TEXT NOT NULL,
     inspection_time TEXT NOT NULL,
     shift_label TEXT NOT NULL DEFAULT '日常巡检',
@@ -102,6 +115,7 @@ CREATE TABLE IF NOT EXISTS inspection_logs (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
 
+    FOREIGN KEY (room_id) REFERENCES rooms(id),
     FOREIGN KEY (created_by) REFERENCES users(id),
     FOREIGN KEY (updated_by) REFERENCES users(id),
     FOREIGN KEY (resolved_by) REFERENCES users(id)
@@ -187,12 +201,50 @@ def _migrate_v1_1_resolution_columns(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v1_2_rooms(conn: sqlite3.Connection) -> None:
+    """Idempotently ensure default room exists and migrate inspection_logs.room_id."""
+    room_row = conn.execute("SELECT id FROM rooms ORDER BY sort_order ASC, id ASC LIMIT 1").fetchone()
+    if not room_row:
+        ts = now_iso()
+        cur = conn.execute(
+            """
+            INSERT INTO rooms (name, location, sort_order, is_active, created_at, updated_at)
+            VALUES (?, ?, 0, 1, ?, ?)
+            """,
+            ("默认机房", "", ts, ts),
+        )
+        default_room_id = cur.lastrowid
+    else:
+        default_room_id = room_row["id"]
+
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(inspection_logs)").fetchall()}
+    if "room_id" not in cols:
+        conn.execute(
+            f"ALTER TABLE inspection_logs ADD COLUMN room_id INTEGER NOT NULL DEFAULT {int(default_room_id)}"
+        )
+    # Backfill any invalid/missing room_id to default room
+    conn.execute(
+        """
+        UPDATE inspection_logs
+        SET room_id = ?
+        WHERE room_id IS NULL
+           OR room_id NOT IN (SELECT id FROM rooms)
+        """,
+        (default_room_id,),
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_logs_room_date "
+        "ON inspection_logs(room_id, inspection_date DESC, inspection_time DESC, id DESC);"
+    )
+
+
 def init_db(db_path: Path | None = None) -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
         _migrate_v1_1_resolution_columns(conn)
+        _migrate_v1_2_rooms(conn)
         count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count == 0:
             ts = now_iso()

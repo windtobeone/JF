@@ -12,7 +12,7 @@ UPLOAD_DIR = Path(os.getenv("JF_UPLOAD_DIR", str(DATA_DIR / "uploads"))).resolve
 FRONTEND_DIR = BASE_DIR / "frontend"
 HIG_DIR = BASE_DIR / "hig"
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 APP_TITLE = "机房巡检手账"
 
 # Server

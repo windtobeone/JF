@@ -87,6 +87,12 @@
       </a>
 
       <div class="hig-sidebar-group-label" id="adminNavGroupLabel" hidden>系统管理</div>
+      <a class="hig-nav-item" href="#rooms" data-nav="rooms" id="navRoomsItem" data-tooltip="机房管理" hidden>
+        <span class="hig-nav-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2" stroke="currentColor" stroke-width="1.4"/><rect x="2.5" y="9" width="11" height="4.5" rx="1.2" stroke="currentColor" stroke-width="1.4"/><circle cx="5" cy="4.75" r="0.8" fill="currentColor"/><circle cx="5" cy="11.25" r="0.8" fill="currentColor"/></svg>
+        </span>
+        <span class="hig-nav-text">机房管理</span>
+      </a>
       <a class="hig-nav-item" href="#users" data-nav="users" id="navUsersItem" data-tooltip="人员管理" hidden>
         <span class="hig-nav-icon" aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="5.2" r="2.5" stroke="currentColor" stroke-width="1.4"/><path d="M3 13C3.5 10.6 5.5 9.2 8 9.2C10.5 9.2 12.5 10.6 13 13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
@@ -223,6 +229,9 @@
           <div class="hig-card">
             <div class="hig-filter-bar">
               <div class="hig-filter-group">
+                <select class="hig-select jf-filter-room" id="filterRoom" aria-label="按机房位置筛选">
+                  <option value="">全部机房</option>
+                </select>
                 <input type="month" class="hig-input jf-filter-month hig-tabular-nums" id="filterMonth" aria-label="按月份筛选" />
                 <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="filterAllMonthsBtn">查看全部月份</button>
                 <select class="hig-select jf-filter-status" id="filterStatus" aria-label="按状态筛选">
@@ -251,14 +260,15 @@
               <table class="hig-table">
                 <thead>
                   <tr>
-                    <th style="width: 148px;">巡检日期</th>
-                    <th style="width: 96px;">班次</th>
-                    <th style="width: 96px;">状态</th>
-                    <th style="width: 126px;">温湿度</th>
-                    <th style="width: 94px;">值班人</th>
+                    <th style="width: 140px;">巡检日期</th>
+                    <th style="width: 112px;">机房位置</th>
+                    <th style="width: 84px;">班次</th>
+                    <th style="width: 116px;">状态</th>
+                    <th style="width: 112px;">温湿度</th>
+                    <th style="width: 86px;">值班人</th>
                     <th>重要事件 / 异常摘要</th>
-                    <th class="hig-col-num" style="width: 70px;">照片</th>
-                    <th style="width: 156px;">操作</th>
+                    <th class="hig-col-num" style="width: 60px;">照片</th>
+                    <th style="width: 152px;">操作</th>
                   </tr>
                 </thead>
                 <tbody id="logsTableBody"></tbody>
@@ -336,6 +346,11 @@
                 </div>
                 <div class="jf-grid-3">
                   <div class="hig-field">
+                    <label class="hig-label" for="fRoom">机房位置<span class="hig-required">*</span></label>
+                    <select class="hig-select" id="fRoom" name="room_id" required></select>
+                    <div class="hig-field-msg" id="fRoomMsg">选择本次巡检的机房位置</div>
+                  </div>
+                  <div class="hig-field">
                     <label class="hig-label" for="fDate">巡检日期<span class="hig-required">*</span></label>
                     <input class="hig-input hig-tabular-nums" id="fDate" name="inspection_date" type="date" required />
                     <div class="hig-field-msg" id="fDateMsg"></div>
@@ -345,6 +360,9 @@
                     <input class="hig-input hig-tabular-nums" id="fTime" name="inspection_time" type="time" required />
                     <div class="hig-field-msg"></div>
                   </div>
+                </div>
+
+                <div class="jf-grid-3">
                   <div class="hig-field">
                     <label class="hig-label" for="fShift">班次 / 场景</label>
                     <select class="hig-select" id="fShift" name="shift_label">
@@ -356,9 +374,6 @@
                     </select>
                     <div class="hig-field-msg"></div>
                   </div>
-                </div>
-
-                <div class="jf-grid-3">
                   <div class="hig-field">
                     <label class="hig-label" for="fWeather">天气</label>
                     <input class="hig-input" id="fWeather" name="weather" type="text" placeholder="如：晴 / 多云 / 小雨" />
@@ -369,6 +384,9 @@
                     <input class="hig-input hig-tabular-nums" id="fOutdoorTemp" name="outdoor_temp" type="text" inputmode="decimal" placeholder="如：18℃" />
                     <div class="hig-field-msg"></div>
                   </div>
+                </div>
+
+                <div class="jf-grid-3">
                   <div class="hig-field">
                     <label class="hig-label" for="fDutyOfficer">值班人员签名<span class="hig-required">*</span></label>
                     <input class="hig-input" id="fDutyOfficer" name="duty_officer" type="text" readonly />
@@ -529,6 +547,37 @@
           </div>
 
           <div class="jf-batch-stack" id="batchPrintContainer"></div>
+        </section>
+
+        <!-- ==================== View F: Rooms Admin (Admin Only) ==================== -->
+        <section id="roomsView" hidden>
+          <div class="jf-page-head">
+            <div>
+              <h1 class="hig-page-title">机房位置管理</h1>
+              <p class="hig-caption" style="margin: 2px 0 0;">配置可供值班员下拉选择的机房清单；已有巡检记录的机房可停用但不可删除</p>
+            </div>
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="primary" data-size="sm" id="openCreateRoomBtn">新增机房</button>
+            </div>
+          </div>
+
+          <div class="hig-card">
+            <div class="hig-table-wrap">
+              <table class="hig-table">
+                <thead>
+                  <tr>
+                    <th class="hig-col-num" style="width: 72px;">排序</th>
+                    <th style="width: 180px;">机房名称</th>
+                    <th>位置说明</th>
+                    <th class="hig-col-num" style="width: 90px;">日志数</th>
+                    <th style="width: 92px;">状态</th>
+                    <th style="width: 210px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="roomsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
         <!-- ==================== View D: Users Admin (Admin Only) ==================== -->
@@ -709,11 +758,45 @@
           <div class="hig-caption" id="drawerUserMeta" style="margin-top: 4px;"></div>
         </div>
         <div style="display: flex; flex-direction: column; gap: var(--hig-space-2);">
+          <button type="button" class="hig-btn" data-variant="secondary" id="drawerRoomsBtn" hidden>机房位置管理</button>
           <button type="button" class="hig-btn" data-variant="secondary" id="drawerUsersBtn" hidden>人员与账号管理</button>
           <button type="button" class="hig-btn" data-variant="secondary" id="drawerPwdBtn">修改登录密码</button>
           <button type="button" class="hig-btn" data-variant="destructive" id="drawerLogoutBtn">退出登录</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- ==================== Modal 8: Create / Edit Room (Admin) ==================== -->
+  <div class="hig-backdrop" id="roomModalBackdrop" data-state="closed" hidden>
+    <div class="hig-modal" data-size="sm" role="dialog" aria-modal="true" aria-labelledby="roomModalTitle">
+      <div class="hig-dialog-header">
+        <h2 class="hig-section-title" id="roomModalTitle">新增机房位置</h2>
+        <button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-close-modal="roomModalBackdrop" aria-label="关闭弹窗">✕</button>
+      </div>
+      <form id="roomForm" novalidate>
+        <div class="hig-dialog-body">
+          <div class="hig-field">
+            <label class="hig-label" for="rName">机房名称<span class="hig-required">*</span></label>
+            <input class="hig-input" id="rName" type="text" placeholder="如：一楼核心机房 / 综合楼3层网络间" maxlength="64" required />
+            <div class="hig-field-msg" id="rNameMsg">显示在填报下拉框与《机房日志》抬头中</div>
+          </div>
+          <div class="hig-field">
+            <label class="hig-label" for="rLocation">楼栋 / 位置备注</label>
+            <input class="hig-input" id="rLocation" type="text" placeholder="如：A栋2层东侧204室（可选）" maxlength="128" />
+            <div class="hig-field-msg" id="rLocationMsg"></div>
+          </div>
+          <div class="hig-field">
+            <label class="hig-label" for="rSortOrder">下拉排序权重</label>
+            <input class="hig-input hig-tabular-nums" id="rSortOrder" type="number" value="0" />
+            <div class="hig-field-msg">数字越小越靠前，默认为 0</div>
+          </div>
+        </div>
+        <div class="hig-dialog-footer">
+          <button type="submit" class="hig-btn" data-variant="primary" id="roomSaveBtn">创建机房</button>
+          <button type="button" class="hig-btn" data-variant="secondary" data-close-modal="roomModalBackdrop">取消</button>
+        </div>
+      </form>
     </div>
   </div>
 

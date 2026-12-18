@@ -453,13 +453,143 @@ def test_idempotent_v1_0_to_v1_1_db_migration(tmp_path: Path, monkeypatch: pytes
     conn.commit()
     conn.close()
 
-    # Running init_db migrates schema and backfills abnormal row to 'pending'
+    # Running init_db migrates schema and backfills abnormal row to 'pending' and room_id to default room
     init_db(db_path)
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
-    row = conn.execute("SELECT resolution_status, resolution_note FROM inspection_logs WHERE id = 1").fetchone()
+    row = conn.execute(
+        """
+        SELECT l.resolution_status, l.resolution_note, l.room_id, r.name AS room_name
+        FROM inspection_logs l
+        JOIN rooms r ON r.id = l.room_id
+        WHERE l.id = 1
+        """
+    ).fetchone()
     conn.close()
     assert row["resolution_status"] == "pending"
     assert row["resolution_note"] == ""
+    assert row["room_id"] >= 1
+    assert row["room_name"] == "默认机房"
+
+
+def test_v1_2_multi_room_management_and_log_isolation(isolated_env):
+    with TestClient(app) as admin_client, TestClient(app) as insp_client:
+        assert login_as(admin_client, config.DEFAULT_ADMIN_USERNAME, config.DEFAULT_ADMIN_PASSWORD).status_code == 200
+
+        # Create inspector to verify RBAC on rooms
+        assert admin_client.post(
+            "/api/users",
+            json={"username": "op1", "display_name": "运维甲", "password": "Password123", "role": "inspector"},
+        ).status_code == 201
+        assert login_as(insp_client, "op1", "Password123").status_code == 200
+
+        # 1. Default room auto-seeded; inspector can read rooms but cannot mutate
+        rooms_res = insp_client.get("/api/rooms").json()
+        assert rooms_res["total"] == 1
+        default_room = rooms_res["items"][0]
+        assert default_room["name"] == "默认机房"
+        assert insp_client.post("/api/rooms", json={"name": "越权机房"}).status_code == 403
+        assert insp_client.patch(f"/api/rooms/{default_room['id']}", json={"name": "改名"}).status_code == 403
+        assert insp_client.delete(f"/api/rooms/{default_room['id']}").status_code == 403
+
+        # 2. Admin cannot disable or delete the sole active room
+        assert admin_client.patch(f"/api/rooms/{default_room['id']}", json={"is_active": False}).status_code == 400
+        assert admin_client.delete(f"/api/rooms/{default_room['id']}").status_code == 400
+
+        # 3. Admin creates Room B & Room C; duplicate name rejected
+        room_b = admin_client.post(
+            "/api/rooms",
+            json={"name": "二楼核心机房", "location": "综合楼2F", "sort_order": 10},
+        ).json()
+        assert room_b["name"] == "二楼核心机房"
+        assert admin_client.post("/api/rooms", json={"name": "二楼核心机房"}).status_code == 409
+
+        room_c = admin_client.post(
+            "/api/rooms",
+            json={"name": "临时弱电间", "location": "3F东侧", "sort_order": 20},
+        ).json()
+
+        # 4. Inspector logs for Default Room & Room B on the same date with distinct meters
+        log_a = insp_client.post(
+            "/api/logs",
+            json={
+                "room_id": default_room["id"],
+                "inspection_date": "2026-12-18",
+                "inspection_time": "09:00",
+                "env_temp": "21.0℃",
+                "power_meter": "10000",
+            },
+        ).json()
+        assert log_a["room_id"] == default_room["id"]
+        assert log_a["room_name"] == "默认机房"
+
+        # Check-date isolated per room: Room B has 0 logs on 2026-12-18
+        assert insp_client.get("/api/logs/check-date", params={"date": "2026-12-18", "room_id": default_room["id"]}).json()["count"] == 1
+        assert insp_client.get("/api/logs/check-date", params={"date": "2026-12-18", "room_id": room_b["id"]}).json()["count"] == 0
+
+        log_b1 = insp_client.post(
+            "/api/logs",
+            json={
+                "room_id": room_b["id"],
+                "inspection_date": "2026-12-18",
+                "inspection_time": "09:30",
+                "env_temp": "24.5℃",
+                "power_meter": "5000",
+            },
+        ).json()
+        assert log_b1["room_name"] == "二楼核心机房"
+
+        # 5. Latest readings strictly isolated per room
+        lr_a = insp_client.get("/api/logs/latest-readings", params={"room_id": default_room["id"]}).json()
+        lr_b = insp_client.get("/api/logs/latest-readings", params={"room_id": room_b["id"]}).json()
+        assert lr_a["power_meter"] == "10000"
+        assert lr_b["power_meter"] == "5000"
+
+        # 6. Trends per-room meter delta never subtracts cross-room meters
+        insp_client.post(
+            "/api/logs",
+            json={
+                "room_id": room_b["id"],
+                "inspection_date": "2026-12-19",
+                "inspection_time": "09:30",
+                "env_temp": "24.0℃",
+                "power_meter": "5032.5",
+            },
+        )
+        trends_all = insp_client.get("/api/logs/trends", params={"month": "2026-12"}).json()["points"]
+        # First points of default room & room B have None delta; second point of room B has +32.5
+        deltas = [p["power_delta"] for p in trends_all]
+        assert deltas == [None, None, 32.5]
+
+        # 7. Calendar, list, batch-print, and CSV all filter by room_id
+        cal_b = insp_client.get("/api/logs/calendar", params={"month": "2026-12", "room_id": room_b["id"]}).json()
+        assert set(cal_b["days"].keys()) == {"2026-12-18", "2026-12-19"}
+        list_b = insp_client.get("/api/logs", params={"room_id": room_b["id"]}).json()
+        assert list_b["total"] == 2
+        bp_b = insp_client.get("/api/logs/batch-print", params={"room_id": room_b["id"]}).json()
+        assert bp_b["total"] == 2
+        csv_b = insp_client.get("/api/logs/export.csv", params={"room_id": room_b["id"]}).text
+        assert "机房位置" in csv_b
+        assert "二楼核心机房" in csv_b
+        assert "默认机房" not in csv_b
+
+        # 8. Room with logs cannot be deleted, only disabled; disabled room blocked on new log, allowed on editing existing log
+        assert admin_client.delete(f"/api/rooms/{room_b['id']}").status_code == 400
+        assert admin_client.patch(f"/api/rooms/{room_b['id']}", json={"is_active": False}).status_code == 200
+        assert insp_client.post(
+            "/api/logs",
+            json={"room_id": room_b["id"], "inspection_date": "2026-12-20", "inspection_time": "09:00"},
+        ).status_code == 400
+        # Editing historical log in disabled room succeeds when keeping same room_id
+        upd = insp_client.put(
+            f"/api/logs/{log_b1['id']}",
+            json={"room_id": room_b["id"], "inspection_date": "2026-12-18", "inspection_time": "09:30", "weather": "晴"},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["room_id"] == room_b["id"]
+
+        # 9. Empty Room C can be physically deleted by admin
+        assert admin_client.delete(f"/api/rooms/{room_c['id']}").status_code == 200
+
 
 

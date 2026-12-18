@@ -79,24 +79,31 @@ def parse_leading_float(raw: str | None) -> float | None:
 
 
 def build_trend_points(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
-    """Build chronologically sorted trend series for temperature, humidity, and power meter."""
+    """Build chronologically sorted trend series for temperature, humidity, and power meter.
+
+    Power meter increments are tracked per room_id so cross-room meters are never subtracted.
+    """
     points: list[dict[str, Any]] = []
-    prev_meter: float | None = None
+    prev_meter_by_room: dict[int, float] = {}
     for r in rows:
+        rid = r["room_id"]
         temp = parse_leading_float(r["env_temp"])
         hum = parse_leading_float(r["env_humidity"])
         meter = parse_leading_float(r["power_meter"])
         delta: float | None = None
+        prev_meter = prev_meter_by_room.get(rid)
         if meter is not None and prev_meter is not None:
             diff = round(meter - prev_meter, 2)
             # Only report non-negative realistic increments
             if diff >= 0:
                 delta = diff
         if meter is not None:
-            prev_meter = meter
+            prev_meter_by_room[rid] = meter
         points.append(
             {
                 "id": r["id"],
+                "room_id": rid,
+                "room_name": r["room_name"],
                 "date": r["inspection_date"],
                 "time": r["inspection_time"],
                 "env_temp": temp,
@@ -135,6 +142,7 @@ def generate_logs_csv(rows: list[sqlite3.Row]) -> str:
     writer.writerow(
         [
             "编号",
+            "机房位置",
             "巡检日期",
             "星期",
             "巡检时间",
@@ -179,6 +187,7 @@ def generate_logs_csv(rows: list[sqlite3.Row]) -> str:
         writer.writerow(
             [
                 r["id"],
+                r["room_name"],
                 r["inspection_date"],
                 r["weekday"],
                 r["inspection_time"],
