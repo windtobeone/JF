@@ -1,6 +1,6 @@
 # 机房巡检手账（JF Inspection Logbook）架构与 API 契约文档
 
-> 版本：v1.1.0（P0 + P1 全量升级版）  
+> 版本：v1.2.0（多机房管理 + P0/P1 全量版）  
 > 状态：定稿（与前后端代码 100% 同步）  
 > 设计规范：Web Admin HIG（Apple Minimal High-Translucency / Sky Blue `#2B7DE9` / 36px Comfortable / Mobile-First 响应式）
 
@@ -10,8 +10,9 @@
 
 构建一套面向机房运维团队的**在线机房巡检手账系统**，兼顾**手机端机房现场拍照填报**与**桌面端查阅/趋势分析/A4 纸质表打印归档**：
 
-1. **100% 还原纸质《机房日志》表单**
-   - 抬头：巡检日期（自动推算星期）、巡检时间、班次标签、天气、室外温度、值班人员签名。
+1. **100% 还原纸质《机房日志》表单（支持多机房位置）**
+   - 抬头：**机房位置（下拉选择）**、巡检日期（自动推算星期）、巡检时间、班次标签、天气、室外温度、值班人员签名。
+   - 多机房维护：仅管理员（`admin`）可在「机房管理」中新增、改名、排序、启用/停用或删除空机房；系统首次初始化自动预置 1 个「默认机房」，存量历史日志幂等迁移自动归属该机房；已有日志的机房禁止物理删除（仅可停用），保障历史台账完整。
    - 五大检查模块（共 16 项状态判定 + 2 组环境/电力抄表 + 每行独立备注）：
      1. **机房环境**：机房温度/湿度、机房清洁情况（干净/不干净）、重要报警信息（无/有）、供电电压/供电电流/电表值。
      2. **保障设备运行情况**：空调、UPS、消防系统、配电箱、监控系统（均为 正常/不正常）。
@@ -19,21 +20,21 @@
      4. **存储设备运行情况**：设备运行状态、设备清洁、设备告警信息。
      5. **网络与安全系统运行情况**：设备运行状态、设备清洁、设备告警信息。
    - 底部：重要事件记载、现场照片画廊（1~12 张，每张可选填说明）。
-2. **一日记录策略（默认 1 条，允许特殊多条）与月度打卡日历**
-   - 数据库允许同一日期存在多条记录（按 `inspection_date DESC, inspection_time DESC, id DESC` 排序）。
-   - 主页内置可折叠**月度打卡日历**（🟢 正常 / 🔴 待闭环异常 / 🟡 已闭环异常 / 🔵 今日未检 / ⚪ 过去漏检）：仅严格早于今日（`< 今天`）且无记录的日期判定为「漏检」并计入漏检统计；今日未打卡标为「未检」（不计入漏检），点击日期可快速过滤当日记录、登记今日巡检或一键补录漏检日期。
-   - 新建巡检时实时查询当日已有记录数，若有记录则弹出温和提醒；同时自动拉取**上次抄表读数**（机房温湿度、电压、电流、电表值）作为 `.hig-field-msg` 内联参考提示，防止误抄。
+2. **一日记录策略（按日期 + 机房判定）与月度打卡日历**
+   - 数据库允许同一日期存在多条记录（按 `inspection_date DESC, inspection_time DESC, id DESC` 排序），不同机房同日巡检互不冲突。
+   - 主页内置可折叠**月度打卡日历**（🟢 正常 / 🔴 待闭环异常 / 🟡 已闭环异常 / 🔵 今日未检 / ⚪ 过去漏检），联动当前机房筛选：仅严格早于今日（`< 今天`）且无记录的日期判定为「漏检」并计入漏检统计；今日未打卡标为「未检」（不计入漏检），点击日期可快速过滤当日记录、登记今日巡检或一键补录漏检日期。
+   - 新建巡检时记住用户上次所选机房，切换机房下拉即时联动：① 按 `日期 + 机房` 实时校验同日已有记录；② 按所选机房拉取**上次抄表读数**（机房温湿度、电压、电流、电表值）作为 `.hig-field-msg` 内联参考提示，避免跨机房误抄。
 3. **异常项引导备注与运维闭环跟踪**
    - 表单中任一检查项被选为异常（不正常/不干净/有）时，自动高亮提示填写该行备注并聚焦空备注框，避免交接班缺失故障细节。
    - 含异常项的日志自动进入 `pending`（待闭环）状态；运维团队任意已登录人员可在详情页补充处理说明并标记为 `resolved`（已闭环），或重新打开为 `pending`，完整留痕处理人与处理时间。
 4. **手机端现场拍照、可选水印与分张进度上传**
    - 原生 `<input type="file" accept="image/*">` 双入口：「现场拍照（后置摄像头）」与「相册多选」，内网 HTTP 下 100% 可用。
-   - 前端上传前使用 Canvas 自动缩放压缩（长边上限 `1920px`，JPEG 质量 `0.82`），并支持开关**「照片自动叠加时间与签名水印」**（默认开启，右下角叠加 `日期时间 · 值班人 · 机房巡检`）。
+   - 前端上传前使用 Canvas 自动缩放压缩（长边上限 `1920px`，JPEG 质量 `0.82`），并支持开关**「照片自动叠加时间与签名水印」**（默认开启，右下角叠加 `日期时间 · 机房名称 · 值班人`）。
    - 保存日志时采用**逐张上传 + 实时进度反馈**（如 `正在上传照片 2 / 5`），若某张因弱网失败，已成功照片保留入库，失败照片留在队列可直接重试。
    - 服务端使用 Pillow 校验真实图片格式、校正 EXIF 旋转方向、生成 `480px` 缩略图与原图归档存储。
 5. **Hash 路由、温湿度/电表趋势图与整月批量 A4 打印**
-   - 前端接入标准 Hash 路由（`#journal` / `#log/:id` / `#create` / `#create/:date` / `#edit/:id` / `#users` / `#print`），完美兼容手机左滑返回键、页面刷新保持定位与日志直链分享。
-   - 主页提供可折叠**月度温湿度 & 用电量趋势图**（纯 SVG + `--hig-*` 令牌，零第三方图表依赖），展示机房温湿度曲线与电表日增量。
+   - 前端接入标准 Hash 路由（`#journal` / `#log/:id` / `#create` / `#create/:date` / `#edit/:id` / `#rooms` / `#users` / `#print`），完美兼容手机左滑返回键、页面刷新保持定位与日志直链分享。
+   - 主页提供可折叠**月度温湿度 & 用电量趋势图**（纯 SVG + `--hig-*` 令牌，零第三方图表依赖），联动机房筛选并按机房独立计算电表增量（避免跨机房电表相减失真）。
    - 支持单篇 A4 纸质还原打印与**整月批量 A4 打印装订版**（按日期正序排列，每篇日志自动分页 `page-break-after: always`）。
 6. **账号鉴权、安全防护与常驻守护**
    - 关闭公开注册，仅管理员可在「人员管理」中新增/停用账号与重置密码；服务端 SQLite Session + `HttpOnly; SameSite=Lax` Cookie（7 天 / 30 天）；图片接口全链路鉴权；登录滑动窗口防爆破限流。
@@ -112,13 +113,26 @@
 | `expires_at`, `created_at` | TEXT | NOT NULL | ISO-8601 UTC 时间 |
 | `user_agent` | TEXT | NOT NULL DEFAULT '' | 登录端标识 |
 
+### 3.2b `rooms`（机房位置表，v1.2.0 新增）
+
+| 字段 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | INTEGER | PK AUTOINCREMENT | 机房 ID |
+| `name` | TEXT | NOT NULL UNIQUE | 机房名称（1-64 字符，下拉展示主文案） |
+| `location` | TEXT | NOT NULL DEFAULT `''` | 楼栋/楼层位置备注（可选） |
+| `sort_order` | INTEGER | NOT NULL DEFAULT 0 | 排序权重（越小越靠前） |
+| `is_active` | INTEGER | NOT NULL DEFAULT 1 | `1` 启用 / `0` 停用（停用后新建下拉隐藏，历史记录保留） |
+| `created_at`, `updated_at` | TEXT | NOT NULL | ISO-8601 本地时间 |
+
+> 首次启动或由旧版本升级时，若 `rooms` 为空，自动创建初始「默认机房」并将存量无 `room_id` 日志全部归属该机房。
+
 ### 3.3 `inspection_logs`（机房巡检日志表）
 
-在 v1.0.0 全部纸质表字段基础上，新增 **异常闭环跟踪字段（v1.1.0）**：
+在 v1.1.0 全部字段基础上，新增 **机房外键字段（v1.2.0）**：
 
 | 字段分组 | 字段名 | 类型 / 枚举 | 说明 |
 |---|---|---|---|
-| 抬头与元信息 | `id`, `inspection_date`, `inspection_time`, `shift_label`, `weekday`, `weather`, `outdoor_temp` | INTEGER / TEXT | 巡检日期（建索引）、时刻、班次、自动星期、天气、室外温度 |
+| 抬头与元信息 | `id`, `room_id` *(v1.2.0, FK → `rooms.id`)*, `inspection_date`, `inspection_time`, `shift_label`, `weekday`, `weather`, `outdoor_temp` | INTEGER / TEXT | 机房归属、巡检日期（建复合索引）、时刻、班次、自动星期、天气、室外温度 |
 | 机房环境 | `env_temp`, `env_humidity`, `env_state_note`, `env_clean` (`clean`/`dirty`), `env_clean_note`, `env_alarm` (`none`/`yes`), `env_alarm_note`, `power_voltage`, `power_current`, `power_meter`, `power_note` | TEXT | 机房温湿度、清洁、报警、供电电压/电流/电表及备注 |
 | 保障设备 | `ac_status`/`ac_note`, `ups_status`/`ups_note`, `fire_status`/`fire_note`, `pdu_status`/`pdu_note`, `monitor_status`/`monitor_note` | `normal`/`abnormal`, TEXT | 空调、UPS、消防、配电箱、监控 |
 | 服务器 | `server_status`/`_note`, `server_clean`/`_note`, `server_alarm`/`_note` | 枚举 + TEXT | 运行状态、清洁、告警 |
@@ -141,34 +155,39 @@
 
 基础前缀：`/api`，除 `/api/health` 与 `/api/auth/login` 外均需有效 `jf_session` Cookie。
 
-### 4.1 健康检查、认证与人员管理
+### 4.1 健康检查、认证、人员与机房管理
 
-- `GET /api/health` → `200 { "status": "ok", "version": "1.1.0" }`
+- `GET /api/health` → `200 { "status": "ok", "version": "1.2.0" }`
 - `POST /api/auth/login` (`{ username, password, remember_me }`) → `200 { user }` + Set-Cookie（限流 10 次 / 5 分钟）
 - `POST /api/auth/logout` → `200 { "ok": true }`
 - `GET /api/auth/me` → `200 { user }`
 - `PUT /api/auth/password` (`{ current_password, new_password }`) → `200 { user }`
 - `GET /api/users` / `POST /api/users` / `PATCH /api/users/{id}` / `POST /api/users/{id}/reset-password`（仅 `admin`）
+- **机房管理接口（v1.2.0）**：
+  - `GET /api/rooms?include_inactive=false`（登录可查）→ `200 { items: RoomOut[], total }`
+  - `POST /api/rooms`（仅 `admin`）(`{ name, location?, sort_order? }`) → `201 RoomOut`（重名返回 `409`）
+  - `PATCH /api/rooms/{id}`（仅 `admin`）(`{ name?, location?, sort_order?, is_active? }`) → `200 RoomOut`（禁止停用唯一启用机房）
+  - `DELETE /api/rooms/{id}`（仅 `admin`）→ `200 { "ok": true }`（仅无关联日志且非唯一启用机房时允许物理删除，否则 `400` 引导改为停用）
 
-### 4.2 巡检日志与 P0/P1 扩展接口
+### 4.2 巡检日志与 P0/P1/多机房接口
 
 | 方法 | 路径 | 权限 | 请求参数 / 请求体 | 成功响应 |
 |---|---|---|---|---|
-| `GET` | `/api/logs` | 登录 | `month`, `date`, `status=all\|normal\|abnormal\|pending\|resolved`, `q`, `page`, `page_size` | `200 { items: LogSummary[], total, page, page_size, summary }` |
-| `GET` | `/api/logs/check-date` | 登录 | `date=YYYY-MM-DD` | `200 { date, count, logs: [...] }` |
-| `GET` | `/api/logs/latest-readings` *(v1.1.0)* | 登录 | - | `200 { found, inspection_date, env_temp, env_humidity, power_voltage, power_current, power_meter }` |
-| `GET` | `/api/logs/calendar` *(v1.1.0)* | 登录 | `month=YYYY-MM` | `200 { month, days: { "YYYY-MM-DD": { count, abnormal_count, pending_count, resolved_count, latest_log_id } } }` |
-| `GET` | `/api/logs/trends` *(v1.1.0)* | 登录 | `month=YYYY-MM`（可选，默认近 30 条） | `200 { month, points: [{ date, time, env_temp, env_humidity, power_meter, power_delta, abnormal_count }] }` |
-| `GET` | `/api/logs/batch-print` *(v1.1.0)* | 登录 | `month=YYYY-MM`, `status`, `q`, `order=asc\|desc` | `200 { month, total, items: LogDetail[] }`（上限 100 篇/次） |
-| `GET` | `/api/logs/export.csv` | 登录 | `month`, `status`, `q` | `200 text/csv; charset=utf-8`（含 UTF-8 BOM + 闭环状态列） |
-| `POST` | `/api/logs` | 登录 | `LogPayload` | `201 LogDetail` |
+| `GET` | `/api/logs` | 登录 | `month`, `date`, `room_id`, `status=all\|normal\|abnormal\|pending\|resolved`, `q`, `page`, `page_size` | `200 { items: LogSummary[], total, page, page_size, summary }` |
+| `GET` | `/api/logs/check-date` | 登录 | `date=YYYY-MM-DD`, `room_id?` | `200 { date, room_id, count, logs: [...] }` |
+| `GET` | `/api/logs/latest-readings` *(v1.1.0)* | 登录 | `room_id?` | `200 { found, room_id, inspection_date, env_temp, env_humidity, power_voltage, power_current, power_meter }` |
+| `GET` | `/api/logs/calendar` *(v1.1.0)* | 登录 | `month=YYYY-MM`, `room_id?` | `200 { month, room_id, days: { "YYYY-MM-DD": { count, abnormal_count, pending_count, resolved_count, latest_log_id } } }` |
+| `GET` | `/api/logs/trends` *(v1.1.0)* | 登录 | `month=YYYY-MM`（可选）, `room_id?` | `200 { month, room_id, points: [{ date, time, room_id, room_name, env_temp, env_humidity, power_meter, power_delta, abnormal_count }] }` |
+| `GET` | `/api/logs/batch-print` *(v1.1.0)* | 登录 | `month=YYYY-MM`, `room_id?`, `status`, `q`, `order=asc\|desc` | `200 { month, room_id, total, items: LogDetail[] }`（上限 100 篇/次） |
+| `GET` | `/api/logs/export.csv` | 登录 | `month`, `room_id?`, `status`, `q` | `200 text/csv; charset=utf-8`（含 UTF-8 BOM + 机房位置列 + 闭环状态列） |
+| `POST` | `/api/logs` | 登录 | `LogPayload`（含 `room_id`） | `201 LogDetail` |
 | `GET` | `/api/logs/{id}` | 登录 | - | `200 LogDetail` |
-| `PUT` | `/api/logs/{id}` | 创建人或管理员 | `LogPayload` | `200 LogDetail` |
+| `PUT` | `/api/logs/{id}` | 创建人或管理员 | `LogPayload`（含 `room_id`） | `200 LogDetail` |
 | `POST` | `/api/logs/{id}/resolve` *(v1.1.0)* | 登录 | `{ status: "pending"\|"resolved", note: str }` | `200 LogDetail`（仅 `abnormal_count > 0` 的日志可操作） |
 | `DELETE` | `/api/logs/{id}` | 创建人或管理员 | - | `200 { "ok": true }`（同步删除磁盘照片） |
 
-`LogSummary` 与 `LogDetail` 同步包含闭环字段：`resolution_status`, `resolution_note`, `resolved_by`, `resolved_by_name`, `resolved_at`。  
-`summary` 统计新增 `pending_count`（待闭环异常条数）。
+`LogSummary` 与 `LogDetail` 同步包含机房字段（`room_id`, `room_name`, `room_location`）及闭环字段（`resolution_status`, `resolution_note`, `resolved_by`, `resolved_by_name`, `resolved_at`）。  
+`summary` 统计包含 `pending_count`（待闭环异常条数）。
 
 ### 4.3 现场照片接口
 
@@ -187,6 +206,7 @@
    - `#create` / `#create/<YYYY-MM-DD>`：新建巡检（支持预填指定漏检日期）
    - `#edit/<id>`：编辑指定日志
    - `#print`：月度批量 A4 打印预览视图
+   - `#rooms`：机房管理页（仅 `admin`）
    - `#users`：人员管理页（仅 `admin`）
 2. **Web Admin HIG 铁律**：
    - 严格引入 `hig-tokens.css` → `hig-base.css` → `hig-components.css`；`frontend/` 零硬编码色值（含 SVG 趋势图全部使用 CSS `var(--hig-*)`）。
