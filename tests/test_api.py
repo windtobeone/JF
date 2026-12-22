@@ -706,5 +706,74 @@ def test_v1_3_security_headers_docs_exposure_validation_csv_and_upload_caps(isol
         assert same_origin.status_code == 201
 
 
+def test_v1_3_pdf_single_and_batch_exports(isolated_env):
+    with TestClient(app) as client:
+        # Unauthenticated PDF exports rejected with 401
+        assert client.get("/api/logs/1/export.pdf").status_code == 401
+        assert client.get("/api/logs/batch-export.pdf").status_code == 401
+
+        assert login_as(client, config.DEFAULT_ADMIN_USERNAME, config.DEFAULT_ADMIN_PASSWORD).status_code == 200
+
+        # Empty filter batch PDF returns 404; invalid month returns 422
+        assert client.get("/api/logs/batch-export.pdf", params={"month": "2026-12"}).status_code == 404
+        assert client.get("/api/logs/batch-export.pdf", params={"month": "2026-13"}).status_code == 422
+
+        # Create normal + abnormal logs and attach 2 photos to test image embedding & multi-page PDF
+        log1 = client.post(
+            "/api/logs",
+            json={
+                "inspection_date": "2026-12-21",
+                "inspection_time": "09:00",
+                "weather": "晴",
+                "outdoor_temp": "6℃",
+                "env_temp": "22.5℃",
+                "env_humidity": "46%",
+                "power_voltage": "222V",
+                "power_current": "15A",
+                "power_meter": "12000.5",
+                "important_events": "例行检查正常 & <安全测试>",
+            },
+        ).json()
+        log2 = client.post(
+            "/api/logs",
+            json={
+                "inspection_date": "2026-12-22",
+                "inspection_time": "14:30",
+                "ac_status": "abnormal",
+                "ac_note": "2号空调告警，已联系维保",
+                "important_events": "空调异常跟进",
+            },
+        ).json()
+        client.post(f"/api/logs/{log2['id']}/resolve", json={"status": "resolved", "note": "已复位恢复正常"})
+
+        img_bytes = make_test_image("JPEG", (640, 480))
+        up = client.post(
+            f"/api/logs/{log2['id']}/photos",
+            files=[
+                ("files", ("ac1.jpg", img_bytes, "image/jpeg")),
+                ("files", ("ac2.jpg", img_bytes, "image/jpeg")),
+            ],
+            data={"captions": ["空调面板", "复位后状态"]},
+        )
+        assert up.status_code == 201
+
+        # 1. Single log PDF (with embedded CJK font + abnormal resolution + 2 photos)
+        single_resp = client.get(f"/api/logs/{log2['id']}/export.pdf")
+        assert single_resp.status_code == 200
+        assert single_resp.headers["content-type"] == "application/pdf"
+        assert "attachment;" in single_resp.headers["content-disposition"]
+        assert single_resp.content.startswith(b"%PDF-")
+        assert len(single_resp.content) > 15_000  # includes subsetted CJK font + images
+
+        # 2. Batch PDF across both logs
+        batch_resp = client.get("/api/logs/batch-export.pdf", params={"month": "2026-12", "order": "asc"})
+        assert batch_resp.status_code == 200
+        assert batch_resp.headers["content-type"] == "application/pdf"
+        assert "jf_inspection_logs_2026-12.pdf" in batch_resp.headers["content-disposition"]
+        assert batch_resp.content.startswith(b"%PDF-")
+        assert len(batch_resp.content) > len(single_resp.content)
+
+
+
 
 

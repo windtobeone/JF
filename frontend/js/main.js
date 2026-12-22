@@ -355,6 +355,16 @@ function wireJournalFilterEvents() {
   });
 
   $("batchPrintBtn").addEventListener("click", () => navigateTo("#print"));
+  $("triggerBatchPdfBtn").addEventListener("click", () => {
+    const qs = new URLSearchParams();
+    if (state.filters.roomId) qs.set("room_id", state.filters.roomId);
+    if (state.filters.month) qs.set("month", state.filters.month);
+    qs.set("status", state.filters.status);
+    if (state.filters.q.trim()) qs.set("q", state.filters.q.trim());
+    qs.set("order", "asc");
+    showToast("正在生成批量 A4 PDF，请留意浏览器下载...", "info");
+    window.location.href = `/api/logs/batch-export.pdf?${qs.toString()}`;
+  });
   $("triggerBatchPrintBtn").addEventListener("click", () => window.print());
   $("batchPrintBackBtn").addEventListener("click", () => navigateTo("#journal"));
   $("exportCsvBtn").addEventListener("click", () => {
@@ -371,6 +381,11 @@ function wireDetailAndLightboxEvents() {
   $("detailBackBtn").addEventListener("click", () => navigateTo("#journal"));
   $("detailEditBtn").addEventListener("click", () => {
     if (state.currentDetail) navigateTo(`#edit/${state.currentDetail.id}`);
+  });
+  $("detailPdfBtn").addEventListener("click", () => {
+    if (!state.currentDetail) return;
+    showToast("正在生成标准 A4 PDF，请留意浏览器下载...", "info");
+    window.location.href = `/api/logs/${state.currentDetail.id}/export.pdf`;
   });
   $("detailPrintBtn").addEventListener("click", () => {
     document.body.dataset.printMode = "single";

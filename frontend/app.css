@@ -1161,12 +1161,34 @@
     grid-template-columns: 1fr;
   }
 
+  .hig-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--hig-space-2);
+  }
+
+  .hig-filter-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--hig-space-2);
+    width: 100%;
+  }
+
   .hig-filter-control,
   .jf-filter-month,
   .jf-filter-room,
   .jf-filter-status {
     width: 100%;
-    flex: 1 1 140px;
+    min-width: 0;
+  }
+
+  .hig-filter-control,
+  .jf-date-chip {
+    grid-column: 1 / -1;
+  }
+
+  .hig-filter-bar > .hig-actions {
+    justify-content: flex-start;
   }
 
   .jf-mobile-nav {

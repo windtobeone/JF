@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/hig/tokens/hig-tokens.css?v=1.3.0" />
   <link rel="stylesheet" href="/hig/styles/hig-base.css?v=1.3.0" />
   <link rel="stylesheet" href="/hig/styles/hig-components.css?v=1.3.0" />
-  <link rel="stylesheet" href="/static/app.css?v=1.3.1" />
+  <link rel="stylesheet" href="/static/app.css?v=1.3.2" />
 </head>
 <body>
   <!-- Single-Slot Toast Region (In-place replacement, max 1 visible) -->
@@ -159,13 +159,13 @@
               <p class="hig-caption" style="margin: 2px 0 0;">随日期演进记录机房环境、设备运行与现场影像，点击任意条目查看完整《机房日志》</p>
             </div>
             <div class="hig-actions">
-              <div class="hig-tabs-segmented" role="tablist" aria-label="视图切换" id="viewModeTabs">
+              <div class="hig-tabs-segmented jf-desktop-only" role="tablist" aria-label="视图切换" id="viewModeTabs">
                 <button type="button" role="tab" data-mode="journal" aria-selected="true">手账视图</button>
                 <button type="button" role="tab" data-mode="table" aria-selected="false">表格视图</button>
               </div>
               <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="toggleCalendarBtn" aria-expanded="true">隐藏日历</button>
               <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="toggleTrendsBtn" aria-expanded="false">趋势图表</button>
-              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="batchPrintBtn">批量打印</button>
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="batchPrintBtn">批量 PDF / 打印</button>
               <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="exportCsvBtn">导出 CSV</button>
             </div>
           </div>
@@ -299,7 +299,8 @@
             </div>
             <div class="hig-actions">
               <button type="button" class="hig-btn" data-variant="primary" data-size="sm" id="detailEditBtn" hidden>编辑日志</button>
-              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="detailPrintBtn">打印纸质版</button>
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="detailPdfBtn">导出 A4 PDF</button>
+              <button type="button" class="hig-btn jf-desktop-only" data-variant="secondary" data-size="sm" id="detailPrintBtn">浏览器打印</button>
               <button type="button" class="hig-btn" data-variant="destructive" data-size="sm" id="detailDeleteBtn" hidden>删除日志</button>
             </div>
           </div>
@@ -541,7 +542,8 @@
               <p class="hig-caption hig-tabular-nums" id="batchPrintSubtitle" style="margin: 2px 0 0;">每篇《机房日志》自动按 A4 独立分页，便于装订归档</p>
             </div>
             <div class="hig-actions">
-              <button type="button" class="hig-btn" data-variant="primary" data-size="sm" id="triggerBatchPrintBtn">立即打印装订版</button>
+              <button type="button" class="hig-btn" data-variant="primary" data-size="sm" id="triggerBatchPdfBtn">导出 A4 PDF</button>
+              <button type="button" class="hig-btn jf-desktop-only" data-variant="secondary" data-size="sm" id="triggerBatchPrintBtn">浏览器打印</button>
               <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="batchPrintBackBtn">返回手账</button>
             </div>
           </div>
@@ -852,7 +854,7 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/main.js?v=1.3.1"></script>
+  <script type="module" src="/static/js/main.js?v=1.3.2"></script>
 </body>
 </html>
 

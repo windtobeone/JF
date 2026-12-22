@@ -6,9 +6,13 @@ import sqlite3
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 
+from backend import config
 from backend.database import db_session, now_iso
 from backend.deps import (
     DATE_PATTERN,
@@ -20,13 +24,14 @@ from backend.deps import (
     resolve_room_id_for_write,
 )
 from backend.schemas import LogDetailOut, LogListOut, LogPayload, ResolveLogRequest
-from backend.services.image_service import delete_stored_files
+from backend.services.image_service import delete_stored_files, resolve_upload_file
 from backend.services.inspection_service import (
     build_trend_points,
     compute_weekday,
     evaluate_abnormals,
     generate_logs_csv,
 )
+from backend.services.pdf_service import generate_logs_pdf
 
 router = APIRouter(prefix="/api/logs", tags=["logs"])
 
@@ -274,6 +279,69 @@ def get_logs_trends(
     return {"month": month or "", "room_id": room_id, "points": build_trend_points(rows)}
 
 
+def _query_batch_log_ids(
+    conn: sqlite3.Connection,
+    month: str | None,
+    room_id: int | None,
+    status_filter: str,
+    q: str | None,
+    order: str,
+) -> list[int]:
+    where_sql, params = build_log_filter_sql(month, None, status_filter, q, room_id)
+    dir_sql = "ASC" if order == "asc" else "DESC"
+    rows = conn.execute(
+        f"""
+        SELECT l.id
+        FROM inspection_logs l
+        JOIN users u ON u.id = l.created_by
+        JOIN rooms rm ON rm.id = l.room_id
+        {where_sql}
+        ORDER BY l.inspection_date {dir_sql}, l.inspection_time {dir_sql}, l.id {dir_sql}
+        LIMIT ?
+        """,
+        [*params, config.MAX_PDF_BATCH_LOGS],
+    ).fetchall()
+    return [r["id"] for r in rows]
+
+
+def _load_pdf_entry(
+    conn: sqlite3.Connection,
+    log_id: int,
+    current_user: sqlite3.Row,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    detail = build_log_detail(conn, log_id, current_user)
+    p_rows = conn.execute(
+        """
+        SELECT file_path, caption, original_name
+        FROM inspection_photos
+        WHERE log_id = ?
+        ORDER BY sort_order ASC, id ASC
+        """,
+        (log_id,),
+    ).fetchall()
+    resolved_photos: list[dict[str, Any]] = []
+    for p in p_rows:
+        try:
+            abs_path = resolve_upload_file(p["file_path"])
+        except HTTPException:
+            continue
+        resolved_photos.append(
+            {
+                "abs_path": abs_path,
+                "caption": p["caption"],
+                "original_name": p["original_name"],
+            }
+        )
+    return detail, resolved_photos
+
+
+def _pdf_attachment_headers(ascii_name: str, utf8_name: str) -> dict[str, str]:
+    return {
+        "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(utf8_name)}",
+        "Cache-Control": "private, no-store",
+    }
+
+
 @router.get("/batch-print")
 def get_batch_print_logs(
     month: str | None = Query(default=None, pattern=MONTH_PATTERN),
@@ -285,24 +353,40 @@ def get_batch_print_logs(
     order: str = Query(default="asc", pattern=r"^(asc|desc)$"),
     current_user: sqlite3.Row = Depends(get_current_user),
 ):
-    where_sql, params = build_log_filter_sql(month, None, status_filter, q, room_id)
-    dir_sql = "ASC" if order == "asc" else "DESC"
     with db_session() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT l.id
-            FROM inspection_logs l
-            JOIN users u ON u.id = l.created_by
-            JOIN rooms rm ON rm.id = l.room_id
-            {where_sql}
-            ORDER BY l.inspection_date {dir_sql}, l.inspection_time {dir_sql}, l.id {dir_sql}
-            LIMIT 100
-            """,
-            params,
-        ).fetchall()
-        items = [build_log_detail(conn, r["id"], current_user) for r in rows]
+        log_ids = _query_batch_log_ids(conn, month, room_id, status_filter, q, order)
+        items = [build_log_detail(conn, lid, current_user) for lid in log_ids]
 
     return {"month": month or "", "room_id": room_id, "total": len(items), "items": items}
+
+
+@router.get("/batch-export.pdf")
+async def export_batch_logs_pdf(
+    month: str | None = Query(default=None, pattern=MONTH_PATTERN),
+    room_id: int | None = Query(default=None, ge=1),
+    status_filter: str = Query(
+        default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
+    ),
+    q: str | None = Query(default=None),
+    order: str = Query(default="asc", pattern=r"^(asc|desc)$"),
+    current_user: sqlite3.Row = Depends(get_current_user),
+):
+    with db_session() as conn:
+        log_ids = _query_batch_log_ids(conn, month, room_id, status_filter, q, order)
+        if not log_ids:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="当前筛选条件下没有可导出的巡检日志")
+        entries = [_load_pdf_entry(conn, lid, current_user) for lid in log_ids]
+
+    suffix = month if month else "all"
+    pdf_bytes = await run_in_threadpool(generate_logs_pdf, entries, f"机房巡检手账-{suffix}")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers=_pdf_attachment_headers(
+            f"jf_inspection_logs_{suffix}.pdf",
+            f"机房日志批量台账_{suffix}.pdf",
+        ),
+    )
 
 
 @router.get("/export.csv")
@@ -529,6 +613,23 @@ def create_log(payload: LogPayload, current_user: sqlite3.Row = Depends(get_curr
         placeholders = ",".join("?" for _ in cols)
         cur = conn.execute(f"INSERT INTO inspection_logs ({','.join(cols)}) VALUES ({placeholders})", values)
         return build_log_detail(conn, cur.lastrowid, current_user)
+
+
+@router.get("/{log_id}/export.pdf")
+async def export_single_log_pdf(log_id: int, current_user: sqlite3.Row = Depends(get_current_user)):
+    with db_session() as conn:
+        entry = _load_pdf_entry(conn, log_id, current_user)
+    detail = entry[0]
+    date_part = detail["inspection_date"]
+    pdf_bytes = await run_in_threadpool(generate_logs_pdf, [entry], f"机房日志-{date_part}")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers=_pdf_attachment_headers(
+            f"jf_log_{log_id}_{date_part}.pdf",
+            f"机房日志_{date_part}_#{log_id}.pdf",
+        ),
+    )
 
 
 @router.get("/{log_id}", response_model=LogDetailOut)

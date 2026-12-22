@@ -89,7 +89,7 @@ function renderStatusBadge(item) {
 }
 
 export function renderLogsCurrentMode() {
-  const isJournal = state.viewMode === "journal";
+  const isJournal = state.viewMode === "journal" || window.innerWidth < 768;
   $("journalListWrap").hidden = !isJournal;
   $("tableListWrap").hidden = isJournal;
   if (isJournal) {

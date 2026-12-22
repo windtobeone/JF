@@ -337,8 +337,10 @@ export async function openBatchPrintView() {
     const selectedRoom = state.filters.roomId ? getRoomById(state.filters.roomId) : null;
     const roomPrefix = selectedRoom ? `${selectedRoom.name} · ` : "";
     const scopeLabel = state.filters.month ? `${roomPrefix}${state.filters.month} 月度台账` : `${roomPrefix}全部筛选台账`;
-    $("batchPrintTitle").textContent = `${scopeLabel} · 批量 A4 打印预览`;
-    $("batchPrintSubtitle").textContent = `共 ${items.length} 篇《机房日志》（按日期正序排列，打印时自动分页装订）`;
+    $("batchPrintTitle").textContent = `${scopeLabel} · 批量 A4 PDF / 打印预览`;
+    $("batchPrintSubtitle").textContent = `共 ${items.length} 篇《机房日志》（按日期正序排列，支持导出标准 A4 PDF 或电脑端直接打印）`;
+    if ($("triggerBatchPdfBtn")) $("triggerBatchPdfBtn").disabled = items.length === 0;
+    if ($("triggerBatchPrintBtn")) $("triggerBatchPrintBtn").disabled = items.length === 0;
 
     const container = $("batchPrintContainer");
     if (!items.length) {
