@@ -55,7 +55,7 @@ def test_health_and_unauthenticated_protection(isolated_env):
         assert idx.status_code == 200
         assert "机房巡检手账" in idx.text
         assert client.get("/hig/tokens/hig-tokens.css").status_code == 200
-        assert client.get("/static/app.js").status_code == 200
+        assert client.get("/static/js/main.js").status_code == 200
 
 
 def test_auth_user_management_and_rbac(isolated_env):
