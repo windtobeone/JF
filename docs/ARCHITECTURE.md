@@ -85,6 +85,10 @@
 │   └── styles/{hig-base.css, hig-components.css}
 ├── backend/
 │   ├── __init__.py
+│   ├── assets/
+│   │   └── fonts/
+│   │       ├── wqy-microhei.ttc # 内置开源文泉驿微米黑字体（纯离线 A4 PDF 中文子集嵌入）
+│   │       └── WQY-LICENSE.txt  # 开源字体许可声明
 │   ├── config.py               # 路径、安全与上传限制配置
 │   ├── database.py             # SQLite WAL 初始化、权限收紧、幂等迁移与默认管理员初始化
 │   ├── security.py             # PBKDF2 密码哈希、等耗时校验、有界双桶限流、CSRF 校验
@@ -100,7 +104,8 @@
 │   ├── services/
 │   │   ├── __init__.py
 │   │   ├── image_service.py    # 图片防炸弹校验、EXIF 纠偏、原图与缩略图落盘
-│   │   └── inspection_service.py # 星期计算、异常计数、分机房趋势、防公式注入 CSV 导出
+│   │   ├── inspection_service.py # 星期计算、异常计数、分机房趋势、防公式注入 CSV 导出
+│   │   └── pdf_service.py      # 纯 Python (ReportLab) 标准 A4《机房日志》单篇/批量 PDF 生成
 │   └── main.py                 # FastAPI 应用装配、安全响应头中间件、路由与静态资源挂载
 ├── frontend/
 │   ├── index.html              # 响应式单页应用（PC 侧栏 + 移动端底部栏 + 批量打印区）
@@ -218,9 +223,11 @@
 | `GET` | `/api/logs/calendar` *(v1.1.0)* | 登录 | `month=YYYY-MM`, `room_id?` | `200 { month, room_id, days: { "YYYY-MM-DD": { count, abnormal_count, pending_count, resolved_count, latest_log_id } } }` |
 | `GET` | `/api/logs/trends` *(v1.1.0)* | 登录 | `month=YYYY-MM`（可选）, `room_id?` | `200 { month, room_id, points: [{ date, time, room_id, room_name, env_temp, env_humidity, power_meter, power_delta, abnormal_count }] }` |
 | `GET` | `/api/logs/batch-print` *(v1.1.0)* | 登录 | `month=YYYY-MM`, `room_id?`, `status`, `q`, `order=asc\|desc` | `200 { month, room_id, total, items: LogDetail[] }`（上限 100 篇/次） |
+| `GET` | `/api/logs/batch-export.pdf` *(v1.3.2)* | 登录 | `month=YYYY-MM`, `room_id?`, `status`, `q`, `order=asc\|desc` | `200 application/pdf`（整月/筛选标准 A4 多页装订 PDF，含页码与附图，上限 100 篇/次；无数据时返回 `404`） |
 | `GET` | `/api/logs/export.csv` | 登录 | `month`, `room_id?`, `status`, `q` | `200 text/csv; charset=utf-8`（含 UTF-8 BOM + 机房位置列 + 闭环状态列） |
 | `POST` | `/api/logs` | 登录 | `LogPayload`（含 `room_id`） | `201 LogDetail` |
 | `GET` | `/api/logs/{id}` | 登录 | - | `200 LogDetail` |
+| `GET` | `/api/logs/{id}/export.pdf` *(v1.3.2)* | 登录 | - | `200 application/pdf`（单篇标准 A4《机房日志》PDF，含完整四列表格、异常高亮、闭环记录与现场照片） |
 | `PUT` | `/api/logs/{id}` | 创建人或管理员 | `LogPayload`（含 `room_id`） | `200 LogDetail` |
 | `POST` | `/api/logs/{id}/resolve` *(v1.1.0)* | 登录 | `{ status: "pending"\|"resolved", note: str }` | `200 LogDetail`（仅 `abnormal_count > 0` 的日志可操作） |
 | `DELETE` | `/api/logs/{id}` | 创建人或管理员 | - | `200 { "ok": true }`（同步删除磁盘照片） |
@@ -250,7 +257,10 @@
 2. **Web Admin HIG 与移动端响应式契约**：
    - 严格引入 `hig-tokens.css` → `hig-base.css` → `hig-components.css`；`frontend/` 零硬编码色值（含 SVG 趋势图全部使用 CSS `var(--hig-*)`）。
    - 所有按钮文案采用明确**动词 + 宾语**；破坏性弹窗遵守 **Plan B**（`[取消] [确认删除]`，初始焦点 `[取消]`）；表单保持 20px `.hig-field-msg` 零 CLS；单槽位 Toast 原位更新；绝不修改 `html/body` 的 `overflow: hidden`。
-   - **移动端导航与吸顶动作条（`< 768px`）**：底部主导航栏（`巡检手账` / `+ 记一笔` / `我的账号`）仅在一级视图（`journal`、`rooms`、`users`）显示；进入二级任务视图（`editor`、`detail`、`print`）通过 `body[data-view]` 自动隐藏主导航栏，释放竖屏阅读空间并避免填表页误触跳出。填表页操作区（左对齐 `[保存日志] [取消]`）在移动端升级为底部吸顶毛玻璃动作条并适配安全区；`.jf-mobile-tab-primary` 在任何状态下均锁定 `--hig-text-on-accent` 保持高对比度。
+   - **移动端导航、筛选与打印导出契约（`< 768px`）**：
+     - 底部主导航栏（`巡检手账` / `+ 记一笔` / `我的账号`）仅在一级视图（`journal`、`rooms`、`users`）显示；进入二级任务视图（`editor`、`detail`、`print`）通过 `body[data-view]` 自动隐藏主导航栏，释放竖屏阅读空间并避免填表页误触跳出。填表页操作区（左对齐 `[保存日志] [取消]`）在移动端升级为底部吸顶毛玻璃动作条并适配安全区；`.jf-mobile-tab-primary` 在任何状态下均锁定 `--hig-text-on-accent` 保持高对比度。
+     - **手账/表格切换与紧凑筛选**：手机端隐藏 9 列宽的 PC 表格切换器（`.jf-desktop-only`），固定展示手账卡片时间轴；筛选栏在 `< 768px` 收紧为 2 列网格以减少首屏纵向占用。
+     - **全端标准 A4 PDF 打印与归档**：针对夸克/微信等国产手机浏览器屏蔽 `window.print()` 的问题，单篇详情与整月批量打印页统一提供 **`导出 A4 PDF`**（直连服务端纯 Python ReportLab 导出标准 A4 PDF，100% 兼容手机下载/无线打印/微信转发）；原 `window.print()` 标记为 `.jf-desktop-only` 供电脑端直打使用。
    - **日志详情移动端零横向滚动**：PC 端（`>= 768px`）与 `@media print`（单篇/批量 A4 打印）完整保留纸质《机房日志》四列表格；手机端（`< 768px` 屏幕态）自动切换为**零横向滚动的竖向分组清单**（按五大模块使用 `--hig-bg-subtle` 分块、环境/电力采用 2 列紧凑读数网格、16 项状态左名右徽章 + 异常行淡红高亮 + 备注自动换行），彻底避免横向拖动与系统边缘返回手势冲突。
    - 打印样式 `@media print` 区分单篇打印与月度批量打印（`body[data-print-mode="batch"]`），批量模式每篇日志末尾强制分页装订。
 
