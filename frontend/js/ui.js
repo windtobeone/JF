@@ -74,6 +74,10 @@ function guardBackgroundScroll(event) {
   }
 }
 
+function isTouchPointer() {
+  return Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+}
+
 let modalHistoryActive = false;
 let ignoreNextPopstate = false;
 
@@ -98,7 +102,7 @@ export function openModal(backdropId, initialFocusEl = null) {
   backdrop.hidden = false;
   requestAnimationFrame(() => {
     backdrop.setAttribute("data-state", "open");
-    const target = initialFocusEl || getFocusableElements(backdrop)[0];
+    const target = initialFocusEl || (!isTouchPointer() ? getFocusableElements(backdrop)[0] : null);
     if (target) target.focus();
   });
   document.addEventListener("wheel", guardBackgroundScroll, { passive: false });
@@ -133,6 +137,7 @@ export function closeModal(
     }
     if (
       restoreFocus &&
+      !isTouchPointer() &&
       state.lastFocusedEl &&
       document.contains(state.lastFocusedEl) &&
       state.lastFocusedEl.offsetParent !== null &&

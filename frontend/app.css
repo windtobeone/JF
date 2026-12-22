@@ -6,6 +6,15 @@
   --jf-mobile-nav-height: 64px;
 }
 
+button,
+a,
+[role="button"],
+.jf-cal-cell,
+.jf-entry-card {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
 /* ==========================================================================
    1. Login Screen (Centered Elevated Surface on Canvas)
    ========================================================================== */
@@ -1231,6 +1240,16 @@
     font-weight: 500;
     border-radius: var(--hig-radius-md);
     cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: transform var(--hig-duration-instant) var(--hig-ease-standard),
+      background-color var(--hig-duration-instant) var(--hig-ease-standard),
+      color var(--hig-duration-instant) var(--hig-ease-standard);
+  }
+
+  .jf-mobile-tab:active {
+    transform: scale(0.96);
+    background-color: var(--hig-bg-active);
   }
 
   .jf-mobile-tab[aria-current="page"] {
@@ -1249,6 +1268,12 @@
     border-radius: var(--hig-radius-full);
     padding: 0 var(--hig-space-3);
     box-shadow: var(--hig-shadow-sm);
+  }
+
+  .jf-mobile-tab-primary:active,
+  .jf-mobile-tab-primary[aria-current="page"]:active {
+    transform: scale(0.97);
+    background-color: var(--hig-accent-active);
   }
 
   /* Editor sticky translucent bottom action bar (left-aligned [Save] [Cancel]) */
