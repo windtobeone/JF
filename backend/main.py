@@ -55,7 +55,9 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "same-origin")
     if not (config.ENABLE_DOCS and request.url.path in ("/docs", "/redoc")):
         response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
-    if request.url.path.startswith(("/static/", "/hig/")):
+    if request.url.path.startswith("/static/js/"):
+        response.headers.setdefault("Cache-Control", "no-cache, must-revalidate")
+    elif request.url.path.startswith(("/static/", "/hig/")):
         response.headers.setdefault("Cache-Control", "public, max-age=3600, must-revalidate")
     return response
 

@@ -614,6 +614,16 @@ def test_v1_3_security_headers_docs_exposure_validation_csv_and_upload_caps(isol
         assert css_304.status_code == 304
         assert css_304.headers.get("x-content-type-options") == "nosniff"
 
+        # Native ES modules must revalidate via ETag (no-cache) to prevent HTML/JS version skew
+        js_mod = client.get("/static/js/journal.js")
+        assert js_mod.status_code == 200
+        assert "no-cache" in (js_mod.headers.get("cache-control") or "")
+        js_etag = js_mod.headers.get("etag")
+        assert js_etag
+        js_304 = client.get("/static/js/journal.js", headers={"If-None-Match": js_etag})
+        assert js_304.status_code == 304
+        assert "no-cache" in (js_304.headers.get("cache-control") or "")
+
         # 2. Public OpenAPI docs and non-runtime HIG dev files return 404
         for blocked_path in (
             "/docs",

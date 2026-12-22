@@ -42,7 +42,7 @@
    - 登录防爆破采用**有界容量双桶滑动窗口限流**（`ip:username` 10 次/5 分钟 + `ip` 全局 30 次/5 分钟，自动淘汰过期键防内存泄漏），并对不存在账号执行等耗时 PBKDF2 虚拟校验防止账号枚举计时侧信道。
    - **Cookie 写接口 CSRF 纵深防护**：对所有状态变更 API（`POST`/`PUT`/`PATCH`/`DELETE`）校验同源 `Origin`/`Referer` 或自定义头 `X-Requested-With: fetch`。
    - **上传与导出安全**：照片上传流式截断单文件上限（≤ 10MB）、Pillow 像素上限防解压炸弹（`25M` 像素）、线程池异步卸载防阻塞事件循环、事务内二次校验防并发突破 12 张上限；CSV 导出自动中和 `= / + / @ / \t / \r` 及非负数 `-` 公式注入；全接口强制校验真实日历日与合法 `YYYY-MM` 月份。
-   - **生产 HTTP 安全头与静态防陈旧**：全局注入 `CSP`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: same-origin`；默认关闭 `/docs` `/redoc` `/openapi.json`（仅 `JF_ENABLE_DOCS=1` 开启）；仅挂载运行时必需的 HIG CSS，不暴露 `tokens.json`；`GET /` 强制 `Cache-Control: no-cache, no-store, must-revalidate` 且前端静态资产附带版本参数。
+   - **生产 HTTP 安全头与静态防陈旧**：全局注入 `CSP`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: same-origin`；默认关闭 `/docs` `/redoc` `/openapi.json`（仅 `JF_ENABLE_DOCS=1` 开启）；仅挂载运行时必需的 HIG CSS，不暴露 `tokens.json`；`GET /` 强制 `Cache-Control: no-cache, no-store, must-revalidate`，`/static/js/` 原生 ES 模块统一采用 `Cache-Control: no-cache, must-revalidate` + `ETag` 304 协商缓存以杜绝升级后新旧模块混用。
    - **宿主机与服务加固**：`data/` 目录 `0700`、SQLite 主库 `0600`；`deploy/jf-logbook.service` 启用 `UMask=0077`、`NoNewPrivileges=true`、`PrivateTmp=true` 沙箱隔离。
 
 ---
