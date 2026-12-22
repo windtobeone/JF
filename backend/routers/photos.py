@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 
 from backend import config
 from backend.database import db_session, now_iso
-from backend.deps import can_modify_log, get_current_user
+from backend.deps import ensure_can_modify_log, get_current_user
 from backend.schemas import PhotoCaptionUpdate
 from backend.services.image_service import (
     delete_stored_files,
@@ -26,7 +26,7 @@ router = APIRouter(tags=["photos"])
 def _get_photo_for_write(conn: sqlite3.Connection, photo_id: int, current_user: sqlite3.Row) -> sqlite3.Row:
     photo = conn.execute(
         """
-        SELECT p.*, l.created_by AS log_created_by
+        SELECT p.*, l.created_by AS log_created_by, l.created_at AS log_created_at
         FROM inspection_photos p
         JOIN inspection_logs l ON l.id = p.log_id
         WHERE p.id = ?
@@ -35,8 +35,11 @@ def _get_photo_for_write(conn: sqlite3.Connection, photo_id: int, current_user: 
     ).fetchone()
     if not photo:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
-    if current_user["role"] != "admin" and photo["log_created_by"] != current_user["id"]:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权操作该照片")
+    ensure_can_modify_log(
+        {"created_by": photo["log_created_by"], "created_at": photo["log_created_at"]},
+        current_user,
+        action="操作照片",
+    )
     return photo
 
 
@@ -72,8 +75,7 @@ async def upload_photos(
         log_row = conn.execute("SELECT * FROM inspection_logs WHERE id = ?", (log_id,)).fetchone()
         if not log_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="巡检日志不存在")
-        if not can_modify_log(log_row, current_user):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅日志创建人或管理员可上传照片")
+        ensure_can_modify_log(log_row, current_user, action="上传照片")
         existing_count = conn.execute("SELECT COUNT(*) FROM inspection_photos WHERE log_id = ?", (log_id,)).fetchone()[0]
         if existing_count + len(files) > config.MAX_PHOTOS_PER_LOG:
             raise HTTPException(

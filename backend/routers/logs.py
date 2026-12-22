@@ -19,6 +19,7 @@ from backend.deps import (
     MONTH_PATTERN,
     build_log_detail,
     can_modify_log,
+    ensure_can_modify_log,
     ensure_valid_date_param,
     get_current_user,
     resolve_room_id_for_write,
@@ -644,8 +645,7 @@ def update_log(log_id: int, payload: LogPayload, current_user: sqlite3.Row = Dep
         existing = conn.execute("SELECT * FROM inspection_logs WHERE id = ?", (log_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="巡检日志不存在")
-        if not can_modify_log(existing, current_user):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅日志创建人或管理员可编辑")
+        ensure_can_modify_log(existing, current_user, action="编辑")
 
         resolved_room_id = resolve_room_id_for_write(conn, payload.room_id, existing["room_id"])
         data = payload.model_dump()
@@ -747,8 +747,7 @@ def delete_log(log_id: int, current_user: sqlite3.Row = Depends(get_current_user
         existing = conn.execute("SELECT * FROM inspection_logs WHERE id = ?", (log_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="巡检日志不存在")
-        if not can_modify_log(existing, current_user):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅日志创建人或管理员可删除")
+        ensure_can_modify_log(existing, current_user, action="删除")
 
         photos = conn.execute("SELECT file_path, thumb_path FROM inspection_photos WHERE log_id = ?", (log_id,)).fetchall()
         files_to_remove = [(p["file_path"], p["thumb_path"]) for p in photos]

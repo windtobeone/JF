@@ -774,6 +774,91 @@ def test_v1_3_pdf_single_and_batch_exports(isolated_env):
         assert len(batch_resp.content) > len(single_resp.content)
 
 
+def test_inspector_same_day_edit_delete_lock_and_admin_override(isolated_env):
+    """Strategy B: inspectors may edit/delete only their own logs created today; admin is unrestricted."""
+    import sqlite3
+    from datetime import datetime, timedelta
+
+    with TestClient(app) as admin_client, TestClient(app) as insp_client:
+        assert login_as(admin_client, config.DEFAULT_ADMIN_USERNAME, config.DEFAULT_ADMIN_PASSWORD).status_code == 200
+        assert admin_client.post(
+            "/api/users",
+            json={"username": "duty1", "display_name": "值班员A", "password": "Password123", "role": "inspector"},
+        ).status_code == 201
+        assert login_as(insp_client, "duty1", "Password123").status_code == 200
+
+        # 1. Inspector creates a log today (even backfilling an earlier inspection_date) -> editable/deletable today
+        log = insp_client.post(
+            "/api/logs",
+            json={
+                "inspection_date": "2026-12-20",
+                "inspection_time": "09:00",
+                "ac_status": "abnormal",
+                "ac_note": "今日补录前日告警",
+            },
+        ).json()
+        assert log["can_edit"] is True
+        assert log["can_delete"] is True
+
+        # Inspector can upload & edit photo on same-day log
+        img_bytes = make_test_image("JPEG", (320, 240))
+        photo = insp_client.post(
+            f"/api/logs/{log['id']}/photos",
+            files=[("files", ("p1.jpg", img_bytes, "image/jpeg"))],
+            data={"captions": ["初始图"]},
+        ).json()["photos"][0]
+        assert insp_client.patch(f"/api/photos/{photo['id']}", json={"caption": "当天可改图说"}).status_code == 200
+
+        # 2. Simulate crossing midnight: backdate created_at to yesterday
+        yesterday_iso = (datetime.now().astimezone() - timedelta(days=1)).isoformat(timespec="seconds")
+        conn = sqlite3.connect(str(isolated_env["db_path"]))
+        conn.execute("UPDATE inspection_logs SET created_at = ? WHERE id = ?", (yesterday_iso, log["id"]))
+        conn.commit()
+        conn.close()
+
+        # Inspector now sees can_edit/can_delete == False in both detail & list
+        locked_detail = insp_client.get(f"/api/logs/{log['id']}").json()
+        assert locked_detail["can_edit"] is False
+        assert locked_detail["can_delete"] is False
+        locked_list_item = insp_client.get("/api/logs", params={"month": "2026-12"}).json()["items"][0]
+        assert locked_list_item["can_edit"] is False
+        assert locked_list_item["can_delete"] is False
+
+        # All 5 mutating log/photo endpoints return 403 for inspector on yesterday's log
+        assert insp_client.put(
+            f"/api/logs/{log['id']}",
+            json={"inspection_date": "2026-12-20", "inspection_time": "09:00", "weather": "篡改"},
+        ).status_code == 403
+        assert insp_client.delete(f"/api/logs/{log['id']}").status_code == 403
+        assert insp_client.post(
+            f"/api/logs/{log['id']}/photos",
+            files=[("files", ("p2.jpg", img_bytes, "image/jpeg"))],
+        ).status_code == 403
+        assert insp_client.patch(f"/api/photos/{photo['id']}", json={"caption": "越权改图说"}).status_code == 403
+        assert insp_client.delete(f"/api/photos/{photo['id']}").status_code == 403
+
+        # Exception: cross-day abnormal resolution remains allowed for shift handovers
+        res_resp = insp_client.post(
+            f"/api/logs/{log['id']}/resolve",
+            json={"status": "resolved", "note": "次日接班已处理闭环"},
+        )
+        assert res_resp.status_code == 200
+        assert res_resp.json()["resolution_status"] == "resolved"
+
+        # 3. Admin remains completely unrestricted on yesterday's log & photos
+        admin_detail = admin_client.get(f"/api/logs/{log['id']}").json()
+        assert admin_detail["can_edit"] is True
+        assert admin_detail["can_delete"] is True
+        assert admin_client.put(
+            f"/api/logs/{log['id']}",
+            json={"inspection_date": "2026-12-20", "inspection_time": "09:00", "weather": "管理员订正"},
+        ).status_code == 200
+        assert admin_client.patch(f"/api/photos/{photo['id']}", json={"caption": "管理员改图说"}).status_code == 200
+        assert admin_client.delete(f"/api/photos/{photo['id']}").status_code == 200
+        assert admin_client.delete(f"/api/logs/{log['id']}").status_code == 200
+
+
+
 
 
 

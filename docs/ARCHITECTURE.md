@@ -38,6 +38,7 @@
    - 支持单篇 A4 纸质还原打印与**整月批量 A4 打印装订版**（按日期正序排列，每篇日志自动分页 `page-break-after: always`）。
 6. **账号鉴权、纵深安全防护与常驻守护（v1.3.0 加固）**
    - 关闭公开注册，仅管理员可在「人员管理」中新增/停用账号与重置密码；服务端 SQLite Session + `HttpOnly; SameSite=Lax` Cookie（7 天 / 30 天）；图片接口全链路鉴权。
+   - **历史记录防篡改权限策略（策略 B）**：管理员（`admin`）可编辑或删除任意日期、任意人员的巡检日志及照片；普通值班员（`inspector`）仅可编辑或删除**本人当天提交（`created_at` 本地自然日 == 今日）**的日志及照片，跨日后自动锁定为只读（`PUT`/`DELETE` 日志及照片增删改均返回 `403`）；异常闭环处理（`POST /api/logs/{id}/resolve`）支持跨天交接操作并独立留痕处理人。
    - 登录防爆破采用**有界容量双桶滑动窗口限流**（`ip:username` 10 次/5 分钟 + `ip` 全局 30 次/5 分钟，自动淘汰过期键防内存泄漏），并对不存在账号执行等耗时 PBKDF2 虚拟校验防止账号枚举计时侧信道。
    - **Cookie 写接口 CSRF 纵深防护**：对所有状态变更 API（`POST`/`PUT`/`PATCH`/`DELETE`）校验同源 `Origin`/`Referer` 或自定义头 `X-Requested-With: fetch`。
    - **上传与导出安全**：照片上传流式截断单文件上限（≤ 10MB）、Pillow 像素上限防解压炸弹（`25M` 像素）、线程池异步卸载防阻塞事件循环、事务内二次校验防并发突破 12 张上限；CSV 导出自动中和 `= / + / @ / \t / \r` 及非负数 `-` 公式注入；全接口强制校验真实日历日与合法 `YYYY-MM` 月份。
@@ -228,9 +229,9 @@
 | `POST` | `/api/logs` | 登录 | `LogPayload`（含 `room_id`） | `201 LogDetail` |
 | `GET` | `/api/logs/{id}` | 登录 | - | `200 LogDetail` |
 | `GET` | `/api/logs/{id}/export.pdf` *(v1.3.2)* | 登录 | - | `200 application/pdf`（单篇标准 A4《机房日志》PDF，含完整四列表格、异常高亮、闭环记录与现场照片） |
-| `PUT` | `/api/logs/{id}` | 创建人或管理员 | `LogPayload`（含 `room_id`） | `200 LogDetail` |
-| `POST` | `/api/logs/{id}/resolve` *(v1.1.0)* | 登录 | `{ status: "pending"\|"resolved", note: str }` | `200 LogDetail`（仅 `abnormal_count > 0` 的日志可操作） |
-| `DELETE` | `/api/logs/{id}` | 创建人或管理员 | - | `200 { "ok": true }`（同步删除磁盘照片） |
+| `PUT` | `/api/logs/{id}` | 创建人（限提交当天）或管理员 | `LogPayload`（含 `room_id`） | `200 LogDetail` |
+| `POST` | `/api/logs/{id}/resolve` *(v1.1.0)* | 登录（支持跨天闭环） | `{ status: "pending"\|"resolved", note: str }` | `200 LogDetail`（仅 `abnormal_count > 0` 的日志可操作） |
+| `DELETE` | `/api/logs/{id}` | 创建人（限提交当天）或管理员 | - | `200 { "ok": true }`（同步删除磁盘照片） |
 
 `LogSummary` 与 `LogDetail` 同步包含机房字段（`room_id`, `room_name`, `room_location`）及闭环字段（`resolution_status`, `resolution_note`, `resolved_by`, `resolved_by_name`, `resolved_at`）。  
 `summary` 统计包含 `pending_count`（待闭环异常条数）。

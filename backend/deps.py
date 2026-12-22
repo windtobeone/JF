@@ -109,8 +109,40 @@ def require_admin(current_user: sqlite3.Row = Depends(get_current_user)) -> sqli
     return current_user
 
 
-def can_modify_log(log_row: sqlite3.Row, user: sqlite3.Row) -> bool:
-    return user["role"] == "admin" or log_row["created_by"] == user["id"]
+def _is_created_today(created_at: str | None) -> bool:
+    if not created_at or len(created_at) < 10:
+        return False
+    today_local = datetime.now().astimezone().strftime("%Y-%m-%d")
+    return created_at[:10] == today_local
+
+
+def can_modify_log(log_row: sqlite3.Row | dict[str, Any], user: sqlite3.Row) -> bool:
+    """Admin may modify any log; inspectors may modify/delete only their own logs created today."""
+    if user["role"] == "admin":
+        return True
+    if log_row["created_by"] != user["id"]:
+        return False
+    return _is_created_today(log_row["created_at"])
+
+
+def ensure_can_modify_log(
+    log_row: sqlite3.Row | dict[str, Any],
+    user: sqlite3.Row,
+    action: str = "修改",
+) -> None:
+    """Enforce Strategy B RBAC with clear 403 error distinctions."""
+    if user["role"] == "admin":
+        return
+    if log_row["created_by"] != user["id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"仅日志创建人或管理员可{action}",
+        )
+    if not _is_created_today(log_row["created_at"]):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"普通值班员仅可{action}当天提交的记录，历史记录已锁定，如需修正请联系管理员",
+        )
 
 
 def resolve_room_id_for_write(

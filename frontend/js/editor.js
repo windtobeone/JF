@@ -281,6 +281,10 @@ export async function openEditorView(logId = null, presetDate = null) {
   clearLatestReadingHints();
   try {
     const detail = await apiFetch(`/api/logs/${logId}`);
+    if (!detail.can_edit) {
+      navigateTo(`#log/${logId}`, true);
+      return;
+    }
     $("editorTitle").textContent = `编辑巡检日志 #${detail.id}`;
     $("saveLogBtn").textContent = "保存修改";
     populateEditorRoomSelect(detail.room_id, detail.room_id);
