@@ -404,6 +404,7 @@ export function resetSessionState() {
 }
 
 export function showAuthView() {
+  delete document.body.dataset.view;
   $("authView").hidden = false;
   $("appShell").hidden = true;
   $("loginUsername").focus();
@@ -436,7 +437,14 @@ export function syncUserChrome() {
 export function setActiveView(viewName, breadcrumbHtml) {
   state.view = viewName;
   closeRowMenu();
+  document.body.dataset.view = viewName;
   document.body.dataset.printMode = viewName === "print" ? "batch" : "single";
+
+  const mobileNav = document.querySelector(".jf-mobile-nav");
+  if (mobileNav) {
+    const hideNav = viewName === "editor" || viewName === "detail" || viewName === "print";
+    mobileNav.setAttribute("aria-hidden", hideNav ? "true" : "false");
+  }
 
   $("journalView").hidden = viewName !== "journal";
   $("detailView").hidden = viewName !== "detail";

@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/hig/tokens/hig-tokens.css?v=1.3.0" />
   <link rel="stylesheet" href="/hig/styles/hig-base.css?v=1.3.0" />
   <link rel="stylesheet" href="/hig/styles/hig-components.css?v=1.3.0" />
-  <link rel="stylesheet" href="/static/app.css?v=1.3.0" />
+  <link rel="stylesheet" href="/static/app.css?v=1.3.1" />
 </head>
 <body>
   <!-- Single-Slot Toast Region (In-place replacement, max 1 visible) -->
@@ -524,8 +524,8 @@
                 <div class="jf-photo-grid" id="editorPhotoGrid"></div>
               </div>
 
-              <!-- Left-Aligned Form Footer -->
-              <div class="hig-actions" style="margin-top: var(--hig-space-4);">
+              <!-- Left-Aligned Form Footer (Mobile sticky translucent action bar) -->
+              <div class="hig-actions jf-editor-footer">
                 <button type="submit" class="hig-btn" data-variant="primary" id="saveLogBtn">保存日志</button>
                 <button type="button" class="hig-btn" data-variant="secondary" id="cancelEditorBtn">取消</button>
               </div>
@@ -852,7 +852,7 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/main.js?v=1.3.0"></script>
+  <script type="module" src="/static/js/main.js?v=1.3.1"></script>
 </body>
 </html>
 

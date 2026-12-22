@@ -247,9 +247,11 @@
    - `#print`：月度批量 A4 打印预览视图
    - `#rooms`：机房管理页（仅 `admin`）
    - `#users`：人员管理页（仅 `admin`）
-2. **Web Admin HIG 铁律**：
+2. **Web Admin HIG 与移动端响应式契约**：
    - 严格引入 `hig-tokens.css` → `hig-base.css` → `hig-components.css`；`frontend/` 零硬编码色值（含 SVG 趋势图全部使用 CSS `var(--hig-*)`）。
    - 所有按钮文案采用明确**动词 + 宾语**；破坏性弹窗遵守 **Plan B**（`[取消] [确认删除]`，初始焦点 `[取消]`）；表单保持 20px `.hig-field-msg` 零 CLS；单槽位 Toast 原位更新；绝不修改 `html/body` 的 `overflow: hidden`。
+   - **移动端导航与吸顶动作条（`< 768px`）**：底部主导航栏（`巡检手账` / `+ 记一笔` / `我的账号`）仅在一级视图（`journal`、`rooms`、`users`）显示；进入二级任务视图（`editor`、`detail`、`print`）通过 `body[data-view]` 自动隐藏主导航栏，释放竖屏阅读空间并避免填表页误触跳出。填表页操作区（左对齐 `[保存日志] [取消]`）在移动端升级为底部吸顶毛玻璃动作条并适配安全区；`.jf-mobile-tab-primary` 在任何状态下均锁定 `--hig-text-on-accent` 保持高对比度。
+   - **日志详情移动端零横向滚动**：PC 端（`>= 768px`）与 `@media print`（单篇/批量 A4 打印）完整保留纸质《机房日志》四列表格；手机端（`< 768px` 屏幕态）自动切换为**零横向滚动的竖向分组清单**（按五大模块使用 `--hig-bg-subtle` 分块、环境/电力采用 2 列紧凑读数网格、16 项状态左名右徽章 + 异常行淡红高亮 + 备注自动换行），彻底避免横向拖动与系统边缘返回手势冲突。
    - 打印样式 `@media print` 区分单篇打印与月度批量打印（`body[data-print-mode="batch"]`），批量模式每篇日志末尾强制分页装订。
 
 ---

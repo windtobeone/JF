@@ -44,6 +44,112 @@ function renderPaperRow(groupCell, label, val, okVal, okText, badText, note) {
   `;
 }
 
+function buildMobileCheckItem([label, val, okVal, okText, badText, note]) {
+  const isOk = val === okVal;
+  return `
+    <div class="jf-m-check-item" data-bad="${!isOk}">
+      <div class="jf-m-check-top">
+        <span class="jf-m-check-label">${label}</span>
+        <span class="hig-badge" data-variant="${isOk ? "success" : "destructive"}">${isOk ? okText : badText}</span>
+      </div>
+      ${note ? `<div class="jf-m-check-note">备注：${escapeHtml(note)}</div>` : ""}
+    </div>
+  `;
+}
+
+function buildMobileMetricsBlock(pairs, note) {
+  return `
+    <div class="jf-m-metrics-block">
+      <div class="jf-m-metrics-grid">
+        ${pairs
+          .map(
+            ([label, val]) => `
+              <div class="jf-m-metric">
+                <span class="hig-caption">${label}</span>
+                <strong class="jf-m-metric-val hig-tabular-nums">${escapeHtml(val || "-")}</strong>
+              </div>
+            `
+          )
+          .join("")}
+      </div>
+      ${note ? `<div class="jf-m-check-note">备注：${escapeHtml(note)}</div>` : ""}
+    </div>
+  `;
+}
+
+function buildMobileGroup(title, bodyHtml, badCount) {
+  const badgeHtml =
+    badCount > 0
+      ? `<span class="hig-badge" data-variant="destructive">${badCount} 项异常</span>`
+      : `<span class="hig-caption">全部正常</span>`;
+  return `
+    <section class="jf-m-group">
+      <div class="jf-m-group-head">
+        <h3 class="jf-m-group-title">${title}</h3>
+        ${badgeHtml}
+      </div>
+      <div class="jf-m-group-body">${bodyHtml}</div>
+    </section>
+  `;
+}
+
+function buildMobilePaperListHtml(d) {
+  const envChecks = [
+    ["机房清洁情况", d.env_clean, "clean", "干净", "不干净", d.env_clean_note],
+    ["重要报警信息", d.env_alarm, "none", "无", "有", d.env_alarm_note],
+  ];
+  const facilityChecks = [
+    ["空调运行状态", d.ac_status, "normal", "正常", "不正常", d.ac_note],
+    ["UPS 运行", d.ups_status, "normal", "正常", "不正常", d.ups_note],
+    ["消防系统运行情况", d.fire_status, "normal", "正常", "不正常", d.fire_note],
+    ["配电箱状态", d.pdu_status, "normal", "正常", "不正常", d.pdu_note],
+    ["监控系统运行情况", d.monitor_status, "normal", "正常", "不正常", d.monitor_note],
+  ];
+  const serverChecks = [
+    ["设备运行状态", d.server_status, "normal", "正常", "不正常", d.server_status_note],
+    ["设备清洁", d.server_clean, "clean", "干净", "不干净", d.server_clean_note],
+    ["设备告警信息", d.server_alarm, "none", "无", "有", d.server_alarm_note],
+  ];
+  const storageChecks = [
+    ["设备运行状态", d.storage_status, "normal", "正常", "不正常", d.storage_status_note],
+    ["设备清洁", d.storage_clean, "clean", "干净", "不干净", d.storage_clean_note],
+    ["设备告警信息", d.storage_alarm, "none", "无", "有", d.storage_alarm_note],
+  ];
+  const networkChecks = [
+    ["设备运行状态", d.network_status, "normal", "正常", "不正常", d.network_status_note],
+    ["设备清洁", d.network_clean, "clean", "干净", "不干净", d.network_clean_note],
+    ["设备告警信息", d.network_alarm, "none", "无", "有", d.network_alarm_note],
+  ];
+  const countBad = (items) => items.filter(([, val, okVal]) => val !== okVal).length;
+  const envBody =
+    buildMobileMetricsBlock(
+      [
+        ["机房温度", d.env_temp],
+        ["机房湿度", d.env_humidity],
+      ],
+      d.env_state_note
+    ) +
+    envChecks.map(buildMobileCheckItem).join("") +
+    buildMobileMetricsBlock(
+      [
+        ["供电电压", d.power_voltage],
+        ["供电电流", d.power_current],
+        ["电表值", d.power_meter],
+      ],
+      d.power_note
+    );
+
+  return `
+    <div class="jf-paper-mobile-list">
+      ${buildMobileGroup("一、机房环境", envBody, countBad(envChecks))}
+      ${buildMobileGroup("二、保障设备运行情况", facilityChecks.map(buildMobileCheckItem).join(""), countBad(facilityChecks))}
+      ${buildMobileGroup("三、服务器运行情况", serverChecks.map(buildMobileCheckItem).join(""), countBad(serverChecks))}
+      ${buildMobileGroup("四、存储设备运行情况", storageChecks.map(buildMobileCheckItem).join(""), countBad(storageChecks))}
+      ${buildMobileGroup("五、网络与安全系统运行情况", networkChecks.map(buildMobileCheckItem).join(""), countBad(networkChecks))}
+    </div>
+  `;
+}
+
 function buildResolutionSectionHtml(d, isBatch) {
   if (d.abnormal_count <= 0) return "";
   const isResolved = d.resolution_status === "resolved";
@@ -154,6 +260,8 @@ export function buildPaperSheetHtml(d, { isBatch = false } = {}) {
         </tbody>
       </table>
     </div>
+
+    ${buildMobilePaperListHtml(d)}
 
     <div>
       <h2 class="hig-card-title" style="margin-bottom: var(--hig-space-2);">重要事件记载</h2>
