@@ -26,10 +26,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -54,10 +54,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -79,11 +79,10 @@ jobs:
           echo "Resolved VERSION=${VER}, IMAGE_REPO=ghcr.io/${REPO_LOWER}"
 
       - name: Log in to GitHub Container Registry (GHCR)
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
 
       - name: Build Docker image (linux/amd64)
         run: |
@@ -131,16 +130,38 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/logs)" = "401"
           echo "[PASS] Docker container smoke gate succeeded!"
 
-      - name: Push Docker image to GHCR
+      - name: Push Docker image to GHCR (with retry for transient GHCR blob errors)
         if: github.ref_type == 'tag' || inputs.publish_release == true
         run: |
-          docker push "${{ steps.meta.outputs.image_repo }}:${{ steps.meta.outputs.version }}"
-          docker push "${{ steps.meta.outputs.image_repo }}:latest"
+          push_with_retry() {
+            local ref="$1"
+            for attempt in 1 2 3 4; do
+              echo "[INFO] Pushing ${ref} (attempt ${attempt}/4)..."
+              if docker push "${ref}"; then
+                return 0
+              fi
+              if [[ "${attempt}" -lt 4 ]]; then
+                local wait_s=$((attempt * 5))
+                echo "[WARN] Push failed for ${ref}, retrying in ${wait_s}s..." >&2
+                sleep "${wait_s}"
+              fi
+            done
+            echo "[ERROR] Failed to push ${ref} after 4 attempts." >&2
+            return 1
+          }
+          push_with_retry "${{ steps.meta.outputs.image_repo }}:${{ steps.meta.outputs.version }}"
+          push_with_retry "${{ steps.meta.outputs.image_repo }}:latest"
 
       - name: Export offline Docker images & package all release bundles
         run: |
           docker save "jf-logbook:${{ steps.meta.outputs.version }}" | gzip > /tmp/jf-logbook-image.tar.gz
-          docker pull --platform linux/amd64 nginx:1.27-alpine
+          for attempt in 1 2 3; do
+            if docker pull --platform linux/amd64 nginx:1.27-alpine; then
+              break
+            fi
+            [[ "${attempt}" -eq 3 ]] && exit 1
+            sleep $((attempt * 5))
+          done
           docker save nginx:1.27-alpine | gzip > /tmp/nginx-image.tar.gz
 
           bash deploy/build-release.sh \
@@ -162,7 +183,7 @@ jobs:
           cat dist/SHA256SUMS.txt
 
       - name: Upload workflow build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: jf-logbook-release-${{ steps.meta.outputs.version }}
           path: dist/*
@@ -197,3 +218,7 @@ jobs:
               --title "JF Inspection Logbook ${VER}" \
               --notes-file /tmp/release-notes.md
           fi
+
+      - name: Log out from GHCR
+        if: always()
+        run: docker logout ghcr.io >/dev/null 2>&1 || true
