@@ -1,4 +1,4 @@
-"""Pure-Python A4 PDF generator for Web Admin HIG styled 《机房巡检日志》 single & batch exports."""
+"""Pure-Python A4 PDF generator for clean Web Admin HIG styled 《机房巡检日志》 archives."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.pdfgen import canvas as pdf_canvas
 from reportlab.platypus import (
     BaseDocTemplate,
     Flowable,
@@ -37,7 +36,7 @@ FONT_NAME = "WQYMicroHei"
 _FONT_LOCK = Lock()
 _FONT_REGISTERED = False
 
-# Web Admin HIG Palette (light print-safe neutral surfaces & calm sky blue accent)
+# Web Admin HIG Palette (clean neutral surfaces + calm sky-blue accent)
 COLOR_ACCENT = colors.HexColor("#2B7DE9")
 COLOR_TEXT = colors.HexColor("#1D1D1F")
 COLOR_SECONDARY = colors.HexColor("#6E6E73")
@@ -52,9 +51,6 @@ COLOR_BAD_BORDER = colors.HexColor("#FCA5A5")
 COLOR_OK_BG = colors.HexColor("#ECFDF3")
 COLOR_OK_TEXT = colors.HexColor("#16803C")
 COLOR_OK_BORDER = colors.HexColor("#86EFAC")
-COLOR_WARN_BG = colors.HexColor("#FFFBEB")
-COLOR_WARN_TEXT = colors.HexColor("#B45309")
-COLOR_WARN_BORDER = colors.HexColor("#FCD34D")
 
 CONTENT_WIDTH = 182 * mm
 
@@ -99,7 +95,7 @@ def _format_display_dt(iso_str: str | None) -> str:
 
 
 class _AccentBar(Flowable):
-    """Top HIG sky-blue accent rule."""
+    """Top HIG sky-blue accent rule aligned exactly with content margins."""
 
     def __init__(self, width: float = CONTENT_WIDTH, height: float = 2.4):
         super().__init__()
@@ -113,157 +109,25 @@ class _AccentBar(Flowable):
         self.canv.restoreState()
 
 
-class _StatusPill(Flowable):
-    """Rounded HIG status badge aligned on the top-right header."""
-
-    def __init__(self, text: str, bg: colors.Color, fg: colors.Color, border: colors.Color):
-        super().__init__()
-        self.text = text
-        self.bg = bg
-        self.fg = fg
-        self.border = border
-        self.font_size = 8.5
-        text_w = pdfmetrics.stringWidth(text, FONT_NAME, self.font_size)
-        self.width = text_w + 16
-        self.height = 19
-
-    def draw(self):
-        c = self.canv
-        c.saveState()
-        c.setFillColor(self.bg)
-        c.setStrokeColor(self.border)
-        c.setLineWidth(0.6)
-        c.roundRect(0, 0, self.width, self.height, self.height / 2, stroke=1, fill=1)
-        c.setFont(FONT_NAME, self.font_size)
-        c.setFillColor(self.fg)
-        c.drawCentredString(self.width / 2, 6.2, self.text)
-        c.restoreState()
-
-
 def _build_styles(font_name: str) -> dict[str, ParagraphStyle]:
+    def ps(name: str, size: float, leading: float, align: int = TA_LEFT, color: colors.Color = COLOR_TEXT, **kw):
+        return ParagraphStyle(name, fontName=font_name, fontSize=size, leading=leading, alignment=align, textColor=color, **kw)
+
     return {
-        "title": ParagraphStyle(
-            "TitleHIG",
-            fontName=font_name,
-            fontSize=17.5,
-            leading=22,
-            alignment=TA_LEFT,
-            textColor=COLOR_TEXT,
-        ),
-        "subtitle": ParagraphStyle(
-            "SubTitleHIG",
-            fontName=font_name,
-            fontSize=8.5,
-            leading=12,
-            alignment=TA_LEFT,
-            textColor=COLOR_MUTED,
-        ),
-        "meta_label": ParagraphStyle(
-            "MetaLabelHIG",
-            fontName=font_name,
-            fontSize=7.8,
-            leading=10.5,
-            alignment=TA_LEFT,
-            textColor=COLOR_MUTED,
-        ),
-        "meta_val": ParagraphStyle(
-            "MetaValHIG",
-            fontName=font_name,
-            fontSize=9.2,
-            leading=12.5,
-            alignment=TA_LEFT,
-            textColor=COLOR_TEXT,
-            wordWrap="CJK",
-        ),
-        "th": ParagraphStyle(
-            "ThHIG",
-            fontName=font_name,
-            fontSize=9,
-            leading=12,
-            alignment=TA_LEFT,
-            textColor=COLOR_SECONDARY,
-        ),
-        "th_center": ParagraphStyle(
-            "ThCenterHIG",
-            fontName=font_name,
-            fontSize=9,
-            leading=12,
-            alignment=TA_CENTER,
-            textColor=COLOR_SECONDARY,
-        ),
-        "group": ParagraphStyle(
-            "GroupHIG",
-            fontName=font_name,
-            fontSize=9,
-            leading=12.5,
-            alignment=TA_CENTER,
-            textColor=COLOR_TEXT,
-        ),
-        "cell": ParagraphStyle(
-            "CellHIG",
-            fontName=font_name,
-            fontSize=9.2,
-            leading=12.8,
-            alignment=TA_LEFT,
-            textColor=COLOR_TEXT,
-            wordWrap="CJK",
-        ),
-        "small": ParagraphStyle(
-            "SmallHIG",
-            fontName=font_name,
-            fontSize=8.2,
-            leading=11.8,
-            alignment=TA_LEFT,
-            textColor=COLOR_SECONDARY,
-            wordWrap="CJK",
-        ),
-        "sign_right": ParagraphStyle(
-            "SignRightHIG",
-            fontName=font_name,
-            fontSize=9,
-            leading=13,
-            alignment=TA_RIGHT,
-            textColor=COLOR_TEXT,
-        ),
-        "sec_head": ParagraphStyle(
-            "SecHeadHIG",
-            fontName=font_name,
-            fontSize=9.5,
-            leading=13,
-            alignment=TA_LEFT,
-            textColor=COLOR_TEXT,
-            keepWithNext=True,
-        ),
+        "title": ps("TitleHIG", 18.5, 24, TA_CENTER, COLOR_TEXT),
+        "meta_label": ps("MetaLabelHIG", 7.8, 10.5, TA_LEFT, COLOR_MUTED),
+        "meta_val": ps("MetaValHIG", 9.3, 13, TA_LEFT, COLOR_TEXT, wordWrap="CJK"),
+        "th": ps("ThHIG", 9, 12, TA_LEFT, COLOR_SECONDARY),
+        "th_center": ps("ThCenterHIG", 9, 12, TA_CENTER, COLOR_SECONDARY),
+        "group": ps("GroupHIG", 9, 12.5, TA_CENTER, COLOR_TEXT),
+        "cell": ps("CellHIG", 9.2, 13, TA_LEFT, COLOR_TEXT, wordWrap="CJK"),
+        "small": ps("SmallHIG", 8.3, 12, TA_LEFT, COLOR_SECONDARY, wordWrap="CJK"),
+        "sign_right": ps("SignRightHIG", 9.2, 13, TA_RIGHT, COLOR_TEXT),
+        "sec_head": ps("SecHeadHIG", 9.5, 13, TA_LEFT, COLOR_TEXT, keepWithNext=True),
     }
 
 
 def _build_header_and_meta(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> list[Any]:
-    abn = int(d.get("abnormal_count") or 0)
-    if abn <= 0:
-        pill = _StatusPill("● 全部正常", COLOR_OK_BG, COLOR_OK_TEXT, COLOR_OK_BORDER)
-    elif d.get("resolution_status") == "resolved":
-        pill = _StatusPill(f"● {abn} 项异常 · 已闭环", COLOR_WARN_BG, COLOR_WARN_TEXT, COLOR_WARN_BORDER)
-    else:
-        pill = _StatusPill(f"● {abn} 项异常 · 待闭环", COLOR_BAD_BG, COLOR_BAD_TEXT, COLOR_BAD_BORDER)
-
-    title_stack = [
-        Paragraph("机房巡检日志", styles["title"]),
-        Paragraph(f"编号 #{_esc(d.get('id', '-'))} · 纸质归档标准版", styles["subtitle"]),
-    ]
-    head_tbl = Table([[title_stack, pill]], colWidths=[126 * mm, 56 * mm])
-    head_tbl.setStyle(
-        TableStyle(
-            [
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("ALIGN", (1, 0), (1, 0), "RIGHT"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ]
-        )
-    )
-
     room_loc = f"（{d['room_location']}）" if d.get("room_location") else ""
     room_str = f"{d.get('room_name', '')}{room_loc}"
     date_str = f"{_format_date_zh(d.get('inspection_date', ''))}  {d.get('weekday', '')}"
@@ -291,13 +155,20 @@ def _build_header_and_meta(d: dict[str, Any], styles: dict[str, ParagraphStyle])
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 8),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 5.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 5.5),
             ]
         )
     )
 
-    return [_AccentBar(), Spacer(1, 3 * mm), head_tbl, Spacer(1, 3 * mm), meta_tbl, Spacer(1, 3.5 * mm)]
+    return [
+        _AccentBar(),
+        Spacer(1, 4 * mm),
+        Paragraph("机 房 巡 检 日 志", styles["title"]),
+        Spacer(1, 4 * mm),
+        meta_tbl,
+        Spacer(1, 3.8 * mm),
+    ]
 
 
 def _check_markup(val: str, ok_val: str, ok_text: str, bad_text: str) -> tuple[str, bool]:
@@ -430,8 +301,8 @@ def _build_paper_table(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> 
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("LEFTPADDING", (0, 0), (-1, -1), 6),
         ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-        ("TOPPADDING", (0, 0), (-1, -1), 4.8),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4.8),
+        ("TOPPADDING", (0, 0), (-1, -1), 5.0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5.0),
     ]
     for r_idx in bad_rows:
         style_cmds.append(("BACKGROUND", (1, r_idx), (3, r_idx), COLOR_BAD_BG))
@@ -540,13 +411,12 @@ def _build_events_and_signoff(
     )
     body_min_h = None
     if not has_photos:
-        body_min_h = 18 * mm if has_resolution else 26 * mm
+        body_min_h = 20 * mm if has_resolution else 32 * mm
 
-    row_heights = [None, body_min_h]
     events_tbl = Table(
         [[Paragraph("重要事件记载", styles["sec_head"])], [Paragraph(events_html, styles["cell"])]],
         colWidths=[CONTENT_WIDTH],
-        rowHeights=row_heights,
+        rowHeights=[None, body_min_h],
     )
     events_tbl.setStyle(
         TableStyle(
@@ -559,27 +429,22 @@ def _build_events_and_signoff(
                 ("VALIGN", (0, 1), (0, 1), "TOP"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 8),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, -1), 5.5),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
             ]
         )
     )
 
-    updated_str = _format_display_dt(d.get("updated_at"))
     sign_tbl = Table(
         [
             [
                 Paragraph(
-                    f"提交账号：{_esc(d.get('author_name', ''))} ({_esc(d.get('author_username', ''))}) · 更新于 {_esc(updated_str)}",
-                    styles["small"],
-                ),
-                Paragraph(
-                    f"值班人员：{_esc(d.get('duty_officer', ''))}&nbsp;&nbsp;&nbsp;&nbsp;复核签字：____________",
+                    f"值班人员：{_esc(d.get('duty_officer', ''))}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;复核签字：______________",
                     styles["sign_right"],
-                ),
+                )
             ]
         ],
-        colWidths=[96 * mm, 86 * mm],
+        colWidths=[CONTENT_WIDTH],
     )
     sign_tbl.setStyle(
         TableStyle(
@@ -588,12 +453,12 @@ def _build_events_and_signoff(
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 0),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 7),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
             ]
         )
     )
-    return [Spacer(1, 3.5 * mm), events_tbl, Spacer(1, 4 * mm), sign_tbl]
+    return [Spacer(1, 4 * mm), events_tbl, Spacer(1, 5 * mm), sign_tbl]
 
 
 def _build_single_sheet_story(
@@ -605,7 +470,7 @@ def _build_single_sheet_story(
     res_box = _build_resolution_flowable(d, styles)
     if res_box is not None:
         story.append(res_box)
-        story.append(Spacer(1, 3 * mm))
+        story.append(Spacer(1, 3.2 * mm))
 
     story.append(_build_paper_table(d, styles))
     story.extend(
@@ -620,44 +485,11 @@ def _build_single_sheet_story(
     return story
 
 
-class _NumberedCanvas(pdf_canvas.Canvas):
-    """Two-pass canvas drawing HIG footer rule + document tag & 'Page X / Y' on every A4 sheet."""
-
-    footer_left_label = "机房巡检手账"
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._saved_page_states: list[dict[str, Any]] = []
-
-    def showPage(self):
-        self._saved_page_states.append(dict(self.__dict__))
-        self._startPage()
-
-    def save(self):
-        total = len(self._saved_page_states)
-        for state in self._saved_page_states:
-            self.__dict__.update(state)
-            self._draw_footer(total)
-            super().showPage()
-        super().save()
-
-    def _draw_footer(self, page_count: int) -> None:
-        self.saveState()
-        self.setStrokeColor(COLOR_BORDER)
-        self.setLineWidth(0.5)
-        self.line(14 * mm, 11.5 * mm, A4[0] - 14 * mm, 11.5 * mm)
-        self.setFont(FONT_NAME, 7.8)
-        self.setFillColor(COLOR_MUTED)
-        self.drawString(14 * mm, 7.5 * mm, self.footer_left_label)
-        self.drawRightString(A4[0] - 14 * mm, 7.5 * mm, f"第 {self._pageNumber} 页 / 共 {page_count} 页")
-        self.restoreState()
-
-
 def generate_logs_pdf(
     entries: list[tuple[dict[str, Any], list[dict[str, Any]]]],
     title: str = "机房巡检手账",
 ) -> bytes:
-    """Render one or multiple inspection logs into a Web Admin HIG styled A4 PDF byte buffer."""
+    """Render one or multiple inspection logs into a clean A4 PDF byte buffer."""
     font_name = ensure_cjk_font()
     styles = _build_styles(font_name)
     buf = io.BytesIO()
@@ -666,16 +498,16 @@ def generate_logs_pdf(
         pagesize=A4,
         leftMargin=14 * mm,
         rightMargin=14 * mm,
-        topMargin=12 * mm,
-        bottomMargin=15 * mm,
+        topMargin=13 * mm,
+        bottomMargin=13 * mm,
         title=title,
         author="JF Inspection Logbook",
     )
     frame = Frame(
         14 * mm,
-        15 * mm,
+        13 * mm,
         CONTENT_WIDTH,
-        A4[1] - 27 * mm,
+        A4[1] - 26 * mm,
         leftPadding=0,
         rightPadding=0,
         topPadding=0,
@@ -690,14 +522,5 @@ def generate_logs_pdf(
             story.append(PageBreak())
         story.extend(_build_single_sheet_story(detail, photo_files, styles))
 
-    left_label = (
-        f"机房巡检手账 · 日志 #{entries[0][0].get('id', '-')}"
-        if len(entries) == 1
-        else f"机房巡检手账 · 批量台账（共 {len(entries)} 篇）"
-    )
-
-    class _BoundCanvas(_NumberedCanvas):
-        footer_left_label = left_label
-
-    doc.build(story, canvasmaker=_BoundCanvas)
+    doc.build(story)
     return buf.getvalue()

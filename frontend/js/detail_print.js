@@ -271,7 +271,7 @@ export function buildPaperSheetHtml(d, { isBatch = false } = {}) {
     ${buildPhotosSectionHtml(d, isBatch)}
 
     <div class="jf-paper-sign">
-      <span class="hig-caption hig-tabular-nums">提交账号：${escapeHtml(d.author_name)} (${escapeHtml(d.author_username)}) · 更新于 ${escapeHtml(d.updated_at.replace("T", " "))}</span>
+      <span class="hig-caption hig-tabular-nums jf-no-print">提交账号：${escapeHtml(d.author_name)} (${escapeHtml(d.author_username)}) · 更新于 ${escapeHtml(d.updated_at.replace("T", " "))}</span>
       <span class="hig-body">值班人员：<strong>${escapeHtml(d.duty_officer)}</strong></span>
     </div>
   `;

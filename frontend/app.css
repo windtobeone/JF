@@ -1408,6 +1408,10 @@
     overflow: visible !important;
   }
 
+  .jf-paper-sign {
+    justify-content: flex-end;
+  }
+
   .hig-shell,
   .hig-shell-body,
   .hig-main {
