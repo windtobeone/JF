@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -42,12 +42,14 @@ app = FastAPI(
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
+    response = None
     if request.url.path.startswith("/api/"):
         try:
             verify_same_origin_csrf(request)
         except HTTPException as exc:
-            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
-    response = await call_next(request)
+            response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    if response is None:
+        response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -71,11 +73,25 @@ if (config.HIG_DIR / "styles").exists():
 
 
 @app.get("/hig/tokens/hig-tokens.css")
-def serve_hig_tokens_css():
+def serve_hig_tokens_css(request: Request):
     tokens_css = config.HIG_DIR / "tokens" / "hig-tokens.css"
     if not tokens_css.exists():
         return JSONResponse({"detail": "HIG tokens not found"}, status_code=404)
-    return FileResponse(tokens_css, media_type="text/css; charset=utf-8")
+    resp = FileResponse(
+        tokens_css,
+        stat_result=tokens_css.stat(),
+        media_type="text/css; charset=utf-8",
+    )
+    etag = resp.headers.get("etag")
+    inm = request.headers.get("if-none-match")
+    if etag and inm:
+        tags = [t.strip().removeprefix("W/") for t in inm.split(",")]
+        if "*" in tags or etag.removeprefix("W/") in tags:
+            return Response(
+                status_code=304,
+                headers={k: resp.headers[k] for k in ("etag", "last-modified") if k in resp.headers},
+            )
+    return resp
 
 
 if config.FRONTEND_DIR.exists():

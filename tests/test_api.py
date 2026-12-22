@@ -608,6 +608,11 @@ def test_v1_3_security_headers_docs_exposure_validation_csv_and_upload_caps(isol
         css = client.get("/hig/tokens/hig-tokens.css")
         assert css.status_code == 200
         assert "max-age=" in (css.headers.get("cache-control") or "")
+        etag = css.headers.get("etag")
+        assert etag
+        css_304 = client.get("/hig/tokens/hig-tokens.css", headers={"If-None-Match": etag})
+        assert css_304.status_code == 304
+        assert css_304.headers.get("x-content-type-options") == "nosniff"
 
         # 2. Public OpenAPI docs and non-runtime HIG dev files return 404
         for blocked_path in (
@@ -685,6 +690,7 @@ def test_v1_3_security_headers_docs_exposure_validation_csv_and_upload_caps(isol
             headers={"Origin": "https://evil.example.com"},
         )
         assert csrf_origin.status_code == 403
+        assert csrf_origin.headers.get("x-content-type-options") == "nosniff"
         # Cross-site Sec-Fetch-Site header rejected with 403
         csrf_sfs = client.post(
             "/api/auth/logout",
