@@ -675,6 +675,30 @@ def test_v1_3_security_headers_docs_exposure_validation_csv_and_upload_caps(isol
         rl.record_failure(f"10.0.0.1:user{i}")
     assert len(rl._buckets) <= 5
 
+    # 7. Cross-site CSRF protection on cookie-authenticated mutations
+    with TestClient(app) as client:
+        assert login_as(client, config.DEFAULT_ADMIN_USERNAME, config.DEFAULT_ADMIN_PASSWORD).status_code == 200
+        # Cross-origin Origin header rejected with 403
+        csrf_origin = client.post(
+            "/api/rooms",
+            json={"name": "CSRF房间"},
+            headers={"Origin": "https://evil.example.com"},
+        )
+        assert csrf_origin.status_code == 403
+        # Cross-site Sec-Fetch-Site header rejected with 403
+        csrf_sfs = client.post(
+            "/api/auth/logout",
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        assert csrf_sfs.status_code == 403
+        # Same-origin Origin header succeeds
+        same_origin = client.post(
+            "/api/rooms",
+            json={"name": "同源验证机房"},
+            headers={"Origin": "http://testserver"},
+        )
+        assert same_origin.status_code == 201
+
 
 
 

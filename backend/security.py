@@ -9,12 +9,16 @@ import secrets
 import time
 from collections import OrderedDict, deque
 from threading import Lock
+from urllib.parse import urlparse
+
+from fastapi import HTTPException, Request, status
 
 from backend.config import (
     LOGIN_RATE_LIMIT_IP_MAX,
     LOGIN_RATE_LIMIT_MAX,
     LOGIN_RATE_LIMIT_MAX_KEYS,
     LOGIN_RATE_LIMIT_WINDOW_SEC,
+    SESSION_COOKIE_NAME,
 )
 
 PBKDF2_ITERATIONS = 260_000
@@ -40,6 +44,42 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
     actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
     return hmac.compare_digest(actual, expected)
+
+
+_DUMMY_PASSWORD_HASH = hash_password("jf_constant_time_dummy_pad")
+
+
+def verify_password_constant_time(password: str, stored_hash: str | None) -> bool:
+    """Run PBKDF2 even for unknown accounts to reduce username timing side-channels."""
+    candidate = stored_hash if stored_hash else _DUMMY_PASSWORD_HASH
+    matched = verify_password(password, candidate)
+    return bool(stored_hash) and matched
+
+
+def verify_same_origin_csrf(request: Request) -> None:
+    """Reject cross-site state-changing requests carrying session cookies."""
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return
+    if not request.cookies.get(SESSION_COOKIE_NAME):
+        return
+
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site == "cross-site":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="已拦截跨站请求（CSRF 防护）")
+
+    req_host = (request.headers.get("host") or "").strip().lower()
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        origin_host = (urlparse(origin).netloc or "").strip().lower()
+        if not origin_host or (req_host and origin_host != req_host):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="请求来源不匹配（CSRF 防护）")
+        return
+
+    referer = (request.headers.get("referer") or "").strip()
+    if referer:
+        ref_host = (urlparse(referer).netloc or "").strip().lower()
+        if not ref_host or (req_host and ref_host != req_host):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="请求来源不匹配（CSRF 防护）")
 
 
 def generate_session_token() -> tuple[str, str]:

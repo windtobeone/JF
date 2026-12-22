@@ -36,6 +36,8 @@ from backend.security import (
     ip_login_rate_limiter,
     login_rate_limiter,
     verify_password,
+    verify_password_constant_time,
+    verify_same_origin_csrf,
 )
 from backend.services.image_service import (
     delete_stored_files,
@@ -81,6 +83,11 @@ CSP_POLICY = (
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
+    if request.url.path.startswith("/api/"):
+        try:
+            verify_same_origin_csrf(request)
+        except HTTPException as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -268,7 +275,8 @@ def login(payload: LoginRequest, request: Request, response: Response):
 
     with db_session() as conn:
         user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
-        if not user or not verify_password(payload.password, user["password_hash"]):
+        stored_hash = user["password_hash"] if user else None
+        if not verify_password_constant_time(payload.password, stored_hash) or not user:
             login_rate_limiter.record_failure(rate_key)
             ip_login_rate_limiter.record_failure(client_ip)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号或密码错误")

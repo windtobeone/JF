@@ -84,6 +84,16 @@ const state = {
   lastFocusedEl: null,
 };
 
+const reqSeq = {
+  logs: 0,
+  calendar: 0,
+  trends: 0,
+  latestReadings: 0,
+  checkDate: 0,
+};
+
+let searchTimer = null;
+
 const $ = (id) => document.getElementById(id);
 
 function escapeHtml(str) {
@@ -129,15 +139,21 @@ function formatDateZh(dateStr) {
 // API Client
 // ===========================================================================
 async function apiFetch(url, options = {}) {
-  const opts = { credentials: "same-origin", ...options };
+  const method = (options.method || "GET").toUpperCase();
+  const baseHeaders = { ...(options.headers || {}) };
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+    baseHeaders["X-Requested-With"] = "fetch";
+  }
+  const opts = { credentials: "same-origin", ...options, headers: baseHeaders };
   if (opts.body && !(opts.body instanceof FormData) && typeof opts.body === "object") {
-    opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    opts.headers = { "Content-Type": "application/json", ...opts.headers };
     opts.body = JSON.stringify(opts.body);
   }
   const resp = await fetch(url, opts);
   if (resp.status === 401 && !url.includes("/api/auth/login")) {
-    state.user = null;
-    state.pendingHash = window.location.hash || "#journal";
+    const resumeHash = window.location.hash || "#journal";
+    resetSessionState();
+    state.pendingHash = resumeHash;
     showAuthView();
     throw new Error("登录状态已失效，请重新登录");
   }
@@ -224,7 +240,13 @@ function openModal(backdropId, initialFocusEl = null) {
   closeRowMenu();
   const backdrop = $(backdropId);
   if (!backdrop) return;
-  state.lastFocusedEl = document.activeElement;
+  if (state.activeModalId && state.activeModalId !== backdropId) {
+    closeModal(state.activeModalId, { restoreFocus: false });
+  }
+  const activeEl = document.activeElement;
+  if (!activeEl || !activeEl.closest(".hig-backdrop")) {
+    state.lastFocusedEl = activeEl;
+  }
   state.activeModalId = backdropId;
   backdrop.hidden = false;
   requestAnimationFrame(() => {
@@ -236,7 +258,7 @@ function openModal(backdropId, initialFocusEl = null) {
   document.addEventListener("touchmove", guardBackgroundScroll, { passive: false });
 }
 
-function closeModal(backdropId) {
+function closeModal(backdropId, { restoreFocus = true } = {}) {
   const backdrop = $(backdropId);
   if (!backdrop) return;
   backdrop.setAttribute("data-state", "closed");
@@ -249,10 +271,16 @@ function closeModal(backdropId) {
     state.activeModalId = null;
     document.removeEventListener("wheel", guardBackgroundScroll);
     document.removeEventListener("touchmove", guardBackgroundScroll);
-    if (state.lastFocusedEl && typeof state.lastFocusedEl.focus === "function") {
+    if (
+      restoreFocus &&
+      state.lastFocusedEl &&
+      document.contains(state.lastFocusedEl) &&
+      state.lastFocusedEl.offsetParent !== null &&
+      typeof state.lastFocusedEl.focus === "function"
+    ) {
       state.lastFocusedEl.focus();
     }
-    state.lastFocusedEl = null;
+    if (restoreFocus) state.lastFocusedEl = null;
   }
 }
 
@@ -344,40 +372,54 @@ function initSidebarTooltip() {
 }
 
 // ===========================================================================
-// Viewport-Pinned Floating Row Action Menu
+// Viewport-Pinned Floating Row Action Menu (Shared by Logs / Rooms / Users)
 // ===========================================================================
-function openRowMenu(anchorBtn, logItem) {
+function openFloatingMenu(anchorBtn, itemsSpec) {
   const menu = $("rowActionMenu");
   if (!menu) return;
-  const actions = [
-    `<button type="button" class="hig-menu-item" data-menu-action="view">查看详情</button>`,
-  ];
-  if (logItem.can_edit) {
-    actions.push(`<button type="button" class="hig-menu-item" data-menu-action="edit">编辑日志</button>`);
-  }
-  if (logItem.can_delete) {
-    actions.push(`<div class="hig-menu-divider"></div>`);
-    actions.push(`<button type="button" class="hig-menu-item" data-variant="destructive" data-menu-action="delete">删除日志</button>`);
-  }
-  menu.innerHTML = actions.join("");
+  menu.innerHTML = itemsSpec
+    .map((entry, idx) =>
+      entry.divider
+        ? `<div class="hig-menu-divider"></div>`
+        : `<button type="button" class="hig-menu-item" ${entry.destructive ? 'data-variant="destructive"' : ""} data-menu-idx="${idx}">${escapeHtml(entry.label)}</button>`
+    )
+    .join("");
   menu.setAttribute("data-open", "true");
 
   const rect = anchorBtn.getBoundingClientRect();
   const menuW = 180;
+  const approxH = itemsSpec.length * 36 + 16;
   const left = Math.min(Math.max(12, rect.right - menuW), window.innerWidth - menuW - 12);
-  const top = Math.min(rect.bottom + 6, window.innerHeight - 140);
+  const top =
+    rect.bottom + approxH + 8 > window.innerHeight
+      ? Math.max(12, rect.top - approxH - 6)
+      : rect.bottom + 6;
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
 
-  menu.querySelectorAll("[data-menu-action]").forEach((btn) => {
+  menu.querySelectorAll("[data-menu-idx]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const act = btn.getAttribute("data-menu-action");
+      const spec = itemsSpec[Number(btn.getAttribute("data-menu-idx"))];
       closeRowMenu();
-      if (act === "view") navigateTo(`#log/${logItem.id}`);
-      if (act === "edit") navigateTo(`#edit/${logItem.id}`);
-      if (act === "delete") promptDeleteLog(logItem.id, `${logItem.inspection_date} ${logItem.shift_label}`);
+      if (spec && typeof spec.onClick === "function") spec.onClick();
     });
   });
+}
+
+function openRowMenu(anchorBtn, logItem) {
+  const itemsSpec = [{ label: "查看详情", onClick: () => navigateTo(`#log/${logItem.id}`) }];
+  if (logItem.can_edit) {
+    itemsSpec.push({ label: "编辑日志", onClick: () => navigateTo(`#edit/${logItem.id}`) });
+  }
+  if (logItem.can_delete) {
+    itemsSpec.push({ divider: true });
+    itemsSpec.push({
+      label: "删除日志",
+      destructive: true,
+      onClick: () => promptDeleteLog(logItem.id, `${logItem.inspection_date} ${logItem.shift_label}`),
+    });
+  }
+  openFloatingMenu(anchorBtn, itemsSpec);
 }
 
 function closeRowMenu() {
@@ -387,7 +429,12 @@ function closeRowMenu() {
 
 document.addEventListener("click", (e) => {
   const menu = $("rowActionMenu");
-  if (menu && menu.getAttribute("data-open") === "true" && !menu.contains(e.target) && !e.target.closest("[data-row-more]")) {
+  if (
+    menu &&
+    menu.getAttribute("data-open") === "true" &&
+    !menu.contains(e.target) &&
+    !e.target.closest("[data-row-more],[data-r-more],[data-u-more]")
+  ) {
     closeRowMenu();
   }
 });
@@ -458,6 +505,70 @@ async function handleHashRoute() {
 // ===========================================================================
 // Auth & View Switching
 // ===========================================================================
+function resetSessionState() {
+  clearTimeout(draftTimer);
+  draftTimer = null;
+  clearTimeout(searchTimer);
+  searchTimer = null;
+  revokeNewPhotoUrls();
+  closeRowMenu();
+  if (state.activeModalId) closeModal(state.activeModalId, { restoreFocus: false });
+
+  // Invalidate any in-flight async responses
+  Object.keys(reqSeq).forEach((k) => {
+    reqSeq[k] += 1;
+  });
+
+  state.user = null;
+  state.rooms = [];
+  state.currentDetail = null;
+  state.editingLogId = null;
+  state.editorPhotos = [];
+  state.deletedPhotoIds = [];
+  state.existingDateLogId = null;
+  state.selectedMissedDate = null;
+  state.pendingDeleteTarget = null;
+  state.filters = {
+    roomId: "",
+    month: currentMonthStr(),
+    date: "",
+    status: "all",
+    q: "",
+    page: 1,
+    pageSize: 20,
+  };
+  state.logsData = {
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    summary: { total_count: 0, abnormal_count: 0, pending_count: 0, photo_count: 0, today_count: 0 },
+  };
+  state.calendarData = { month: "", days: {} };
+  state.trendsData = { month: "", points: [] };
+
+  if ($("filterRoom")) $("filterRoom").innerHTML = '<option value="">全部机房</option>';
+  if ($("filterMonth")) $("filterMonth").value = state.filters.month;
+  if ($("filterStatus")) $("filterStatus").value = "all";
+  if ($("filterSearch")) $("filterSearch").value = "";
+  if ($("missedDayBanner")) $("missedDayBanner").hidden = true;
+  if ($("activeDateChip")) $("activeDateChip").hidden = true;
+
+  [
+    "journalListWrap",
+    "logsTableBody",
+    "detailPaperContainer",
+    "batchPrintContainer",
+    "roomsTableBody",
+    "usersTableBody",
+    "calendarGrid",
+    "trendsContent",
+    "editorPhotoGrid",
+  ].forEach((id) => {
+    if ($(id)) $(id).innerHTML = "";
+  });
+}
+
 function showAuthView() {
   $("authView").hidden = false;
   $("appShell").hidden = true;
@@ -623,15 +734,17 @@ function syncDateChipUi() {
 // Monthly Check-in Calendar (P0)
 // ===========================================================================
 async function loadCalendar() {
+  const seq = ++reqSeq.calendar;
   const month = state.filters.month || currentMonthStr();
   const qs = new URLSearchParams({ month });
   if (state.filters.roomId) qs.set("room_id", state.filters.roomId);
   try {
     const data = await apiFetch(`/api/logs/calendar?${qs.toString()}`);
+    if (seq !== reqSeq.calendar) return;
     state.calendarData = data;
     renderCalendarGrid();
   } catch (err) {
-    showToast(err.message, "destructive");
+    if (seq === reqSeq.calendar) showToast(err.message, "destructive");
   }
 }
 
@@ -747,16 +860,18 @@ function renderCalendarGrid() {
 // Trends Mini-Charts (P1: Pure SVG + HIG Tokens)
 // ===========================================================================
 async function loadTrends() {
+  const seq = ++reqSeq.trends;
   const qs = new URLSearchParams();
   if (state.filters.month) qs.set("month", state.filters.month);
   if (state.filters.roomId) qs.set("room_id", state.filters.roomId);
   const queryStr = qs.toString() ? `?${qs.toString()}` : "";
   try {
     const data = await apiFetch(`/api/logs/trends${queryStr}`);
+    if (seq !== reqSeq.trends) return;
     state.trendsData = data;
     renderTrendsCharts();
   } catch (err) {
-    showToast(err.message, "destructive");
+    if (seq === reqSeq.trends) showToast(err.message, "destructive");
   }
 }
 
@@ -939,6 +1054,7 @@ function buildPageList(current, totalPages) {
 }
 
 async function loadLogs() {
+  const seq = ++reqSeq.logs;
   const qs = new URLSearchParams();
   if (state.filters.roomId) qs.set("room_id", state.filters.roomId);
   if (state.filters.date) {
@@ -953,12 +1069,13 @@ async function loadLogs() {
 
   try {
     const data = await apiFetch(`/api/logs?${qs.toString()}`);
+    if (seq !== reqSeq.logs) return;
     state.logsData = data;
     renderSummaryKpis(data.summary);
     renderLogsCurrentMode();
     renderPagination();
   } catch (err) {
-    showToast(err.message, "destructive");
+    if (seq === reqSeq.logs) showToast(err.message, "destructive");
   }
 }
 
@@ -1564,11 +1681,12 @@ function clearLatestReadingHints() {
 }
 
 async function loadLatestReadingHints(roomId = null) {
+  const seq = ++reqSeq.latestReadings;
   clearLatestReadingHints();
   const qs = roomId ? `?room_id=${encodeURIComponent(roomId)}` : "";
   try {
     const res = await apiFetch(`/api/logs/latest-readings${qs}`);
-    if (!res?.found) return;
+    if (seq !== reqSeq.latestReadings || !res?.found) return;
     const mapping = [
       ["env_temp", "fEnvTempMsg"],
       ["env_humidity", "fEnvHumidityMsg"],
@@ -1721,6 +1839,7 @@ function updateFormWeekday() {
 }
 
 async function checkDateDuplication(dateStr, roomId = null) {
+  const seq = ++reqSeq.checkDate;
   if (state.editingLogId !== null || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
     $("sameDateBanner").hidden = true;
     return;
@@ -1729,6 +1848,7 @@ async function checkDateDuplication(dateStr, roomId = null) {
   if (roomId) qs.set("room_id", String(roomId));
   try {
     const res = await apiFetch(`/api/logs/check-date?${qs.toString()}`);
+    if (seq !== reqSeq.checkDate) return;
     if (res.count > 0) {
       const latest = res.logs[0];
       state.existingDateLogId = latest.id;
@@ -1928,6 +2048,17 @@ async function submitInspectionForm(event) {
     return;
   }
 
+  $("fTime").removeAttribute("aria-invalid");
+  $("fTimeMsg").textContent = "";
+  $("fTimeMsg").removeAttribute("data-error");
+  if (!/^\d{2}:\d{2}$/.test(payload.inspection_time)) {
+    $("fTime").setAttribute("aria-invalid", "true");
+    $("fTimeMsg").textContent = "请选择有效的巡检时间";
+    $("fTimeMsg").setAttribute("data-error", "true");
+    $("fTime").focus();
+    return;
+  }
+
   // Highlight any abnormal items missing remarks (non-blocking guidance)
   let missingAbnormalNoteCount = 0;
   for (const item of ALL_CHECKS) {
@@ -2099,7 +2230,7 @@ function renderRoomsTable(rooms) {
               <button type="button" class="hig-btn" data-variant="ghost" data-size="sm" data-r-toggle="${r.id}">${r.is_active ? "停用" : "启用"}</button>
               ${
                 canDelete
-                  ? `<button type="button" class="hig-btn" data-variant="ghost" data-size="sm" data-r-del="${r.id}">删除</button>`
+                  ? `<button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-r-more="${r.id}" aria-label="更多操作">···</button>`
                   : ""
               }
             </div>
@@ -2128,10 +2259,15 @@ function renderRoomsTable(rooms) {
       }
     });
   });
-  tbody.querySelectorAll("[data-r-del]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const r = rooms.find((x) => x.id === Number(btn.getAttribute("data-r-del")));
-      if (r) promptDeleteRoom(r);
+  tbody.querySelectorAll("[data-r-more]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const r = rooms.find((x) => x.id === Number(btn.getAttribute("data-r-more")));
+      if (r) {
+        openFloatingMenu(btn, [
+          { label: "删除空闲机房", destructive: true, onClick: () => promptDeleteRoom(r) },
+        ]);
+      }
     });
   });
 }
@@ -2197,7 +2333,7 @@ function renderUsersTable(users) {
               <button type="button" class="hig-btn" data-variant="ghost" data-size="sm" data-u-reset="${u.id}">重置密码</button>
               ${
                 !isSelf
-                  ? `<button type="button" class="hig-btn" data-variant="ghost" data-size="sm" data-u-toggle="${u.id}">${u.is_active ? "停用" : "启用"}</button>`
+                  ? `<button type="button" class="hig-btn hig-btn-icon" data-variant="ghost" data-size="sm" data-u-more="${u.id}" aria-label="更多操作">···</button>`
                   : ""
               }
             </div>
@@ -2219,17 +2355,26 @@ function renderUsersTable(users) {
       if (u) openResetPwdModal(u);
     });
   });
-  tbody.querySelectorAll("[data-u-toggle]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const u = users.find((x) => x.id === Number(btn.getAttribute("data-u-toggle")));
+  tbody.querySelectorAll("[data-u-more]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const u = users.find((x) => x.id === Number(btn.getAttribute("data-u-more")));
       if (!u) return;
-      try {
-        await apiFetch(`/api/users/${u.id}`, { method: "PATCH", body: { is_active: !u.is_active } });
-        showToast(u.is_active ? `已停用账号 ${u.display_name}` : `已启用账号 ${u.display_name}`, "success");
-        await loadUsersView();
-      } catch (err) {
-        showToast(err.message, "destructive");
-      }
+      openFloatingMenu(btn, [
+        {
+          label: u.is_active ? "停用账号" : "启用账号",
+          destructive: u.is_active,
+          onClick: async () => {
+            try {
+              await apiFetch(`/api/users/${u.id}`, { method: "PATCH", body: { is_active: !u.is_active } });
+              showToast(u.is_active ? `已停用账号 ${u.display_name}` : `已启用账号 ${u.display_name}`, "success");
+              await loadUsersView();
+            } catch (err) {
+              showToast(err.message, "destructive");
+            }
+          },
+        },
+      ]);
     });
   });
 }
@@ -2329,17 +2474,37 @@ function wireEvents() {
   });
 
   // Login form
+  ["loginUsername", "loginPassword"].forEach((id) => {
+    $(id).addEventListener("input", () => {
+      $(id).removeAttribute("aria-invalid");
+      $(`${id}Msg`).textContent = "";
+      $(`${id}Msg`).removeAttribute("data-error");
+    });
+  });
   $("loginForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const username = $("loginUsername").value.trim();
     const password = $("loginPassword").value;
     const remember_me = $("loginRemember").checked;
-    $("loginFormMsg").textContent = "";
-    $("loginFormMsg").removeAttribute("data-error");
+    ["loginUsernameMsg", "loginPasswordMsg", "loginFormMsg"].forEach((id) => {
+      $(id).textContent = "";
+      $(id).removeAttribute("data-error");
+    });
+    $("loginUsername").removeAttribute("aria-invalid");
+    $("loginPassword").removeAttribute("aria-invalid");
 
-    if (!username || !password) {
-      $("loginFormMsg").textContent = "请输入登录账号与密码";
-      $("loginFormMsg").setAttribute("data-error", "true");
+    if (!username) {
+      $("loginUsername").setAttribute("aria-invalid", "true");
+      $("loginUsernameMsg").textContent = "请输入登录账号";
+      $("loginUsernameMsg").setAttribute("data-error", "true");
+      $("loginUsername").focus();
+      return;
+    }
+    if (!password) {
+      $("loginPassword").setAttribute("aria-invalid", "true");
+      $("loginPasswordMsg").textContent = "请输入登录密码";
+      $("loginPasswordMsg").setAttribute("data-error", "true");
+      $("loginPassword").focus();
       return;
     }
 
@@ -2369,13 +2534,14 @@ function wireEvents() {
   });
 
   const doLogout = async () => {
-    closeModal("mobileAccountBackdrop");
     try {
       await apiFetch("/api/auth/logout", { method: "POST" });
     } catch {
       // ignore
     }
-    state.user = null;
+    resetSessionState();
+    state.pendingHash = "";
+    window.history.replaceState(null, "", "#journal");
     showAuthView();
     showToast("已安全退出登录", "info");
   };
@@ -2412,7 +2578,7 @@ function wireEvents() {
     navigateTo("#users");
   });
   $("drawerPwdBtn").addEventListener("click", () => {
-    closeModal("mobileAccountBackdrop");
+    closeModal("mobileAccountBackdrop", { restoreFocus: false });
     openPasswordModal();
   });
 
@@ -2461,7 +2627,6 @@ function wireEvents() {
     loadLogs();
   });
 
-  let searchTimer = null;
   $("filterSearch").addEventListener("input", () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
