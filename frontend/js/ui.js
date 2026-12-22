@@ -443,7 +443,8 @@ export function resetSessionState() {
   if ($("filterMonth")) $("filterMonth").value = state.filters.month;
   if ($("filterStatus")) $("filterStatus").value = "all";
   if ($("filterSearch")) $("filterSearch").value = "";
-  if ($("missedDayBanner")) $("missedDayBanner").hidden = true;
+  if ($("calendarStatusBar")) $("calendarStatusBar").setAttribute("data-mode", "idle");
+  if ($("calendarStatusActions")) $("calendarStatusActions").hidden = true;
   if ($("pendingAlertBanner")) $("pendingAlertBanner").hidden = true;
   if ($("activeDateChip")) $("activeDateChip").hidden = true;
 

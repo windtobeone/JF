@@ -13,7 +13,7 @@ import {
   submitUserForm,
 } from "./admin.js";
 import { apiFetch, loadRooms } from "./api.js";
-import { loadCalendar, loadTrends, renderCalendarGrid } from "./calendar_trends.js";
+import { loadCalendar, loadTrends, renderCalendarGrid, syncCalendarStatusBar } from "./calendar_trends.js";
 import { openBatchPrintView, openDetailView, submitResolveForm } from "./detail_print.js";
 import {
   checkDateDuplication,
@@ -277,12 +277,21 @@ function wireJournalFilterEvents() {
 
   $("backfillDayBtn").addEventListener("click", () => {
     const target = state.selectedMissedDate;
-    $("missedDayBanner").hidden = true;
+    state.selectedMissedDate = null;
+    syncCalendarStatusBar();
     navigateTo(!target || target === todayDateStr() ? "#create" : `#create/${target}`);
   });
   $("dismissMissedDayBtn").addEventListener("click", () => {
-    $("missedDayBanner").hidden = true;
+    if (state.filters.date) {
+      state.filters.date = "";
+      state.filters.page = 1;
+      syncDateChipUi();
+      renderCalendarGrid();
+      loadLogs();
+      return;
+    }
     state.selectedMissedDate = null;
+    renderCalendarGrid();
   });
   $("clearDateFilterBtn").addEventListener("click", () => {
     state.filters.date = "";
@@ -312,7 +321,8 @@ function wireJournalFilterEvents() {
     state.filters.roomId = $("filterRoom").value;
     state.filters.date = "";
     state.filters.page = 1;
-    $("missedDayBanner").hidden = true;
+    state.selectedMissedDate = null;
+    syncCalendarStatusBar();
     refreshJournalWorkspace();
   });
   $("filterMonth").value = state.filters.month;
@@ -320,7 +330,8 @@ function wireJournalFilterEvents() {
     state.filters.month = $("filterMonth").value;
     state.filters.date = "";
     state.filters.page = 1;
-    $("missedDayBanner").hidden = true;
+    state.selectedMissedDate = null;
+    syncCalendarStatusBar();
     refreshJournalWorkspace();
   });
   $("filterAllMonthsBtn").addEventListener("click", () => {
@@ -328,7 +339,8 @@ function wireJournalFilterEvents() {
     state.filters.date = "";
     $("filterMonth").value = "";
     state.filters.page = 1;
-    $("missedDayBanner").hidden = true;
+    state.selectedMissedDate = null;
+    syncCalendarStatusBar();
     refreshJournalWorkspace();
   });
   $("filterStatus").addEventListener("change", () => {
@@ -350,7 +362,8 @@ function wireJournalFilterEvents() {
     $("filterMonth").value = state.filters.month;
     $("filterStatus").value = "all";
     $("filterSearch").value = "";
-    $("missedDayBanner").hidden = true;
+    state.selectedMissedDate = null;
+    syncCalendarStatusBar();
     refreshJournalWorkspace();
   });
   $("pageSizeSelect").addEventListener("change", () => {

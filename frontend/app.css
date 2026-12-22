@@ -896,8 +896,45 @@
   color: var(--hig-text-secondary);
 }
 
-.jf-cal-action-bar {
+.jf-cal-status-bar {
   margin-top: var(--hig-space-3);
+  height: 48px;
+  padding: 0 var(--hig-space-4);
+  border-radius: var(--hig-radius-md);
+  border: 1px solid var(--hig-border-subtle);
+  background-color: var(--hig-bg-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hig-space-3);
+  transition: background-color var(--hig-duration-fast) var(--hig-ease-standard),
+    border-color var(--hig-duration-fast) var(--hig-ease-standard);
+}
+
+.jf-cal-status-bar[data-mode="backfill"],
+.jf-cal-status-bar[data-mode="filtered"] {
+  background-color: var(--hig-accent-subtle);
+  border-color: var(--hig-accent);
+}
+
+.jf-cal-status-text {
+  min-width: 0;
+  flex: 1;
+  font-size: var(--hig-text-caption-size);
+  color: var(--hig-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.jf-cal-status-bar[data-mode="backfill"] .jf-cal-status-text,
+.jf-cal-status-bar[data-mode="filtered"] .jf-cal-status-text {
+  font-size: var(--hig-text-body-size);
+  color: var(--hig-text-primary);
+}
+
+.jf-cal-status-actions {
+  flex-shrink: 0;
 }
 
 /* ==========================================================================
@@ -1153,6 +1190,17 @@
 
   .hig-filter-bar > .hig-actions {
     justify-content: flex-start;
+  }
+
+  .jf-cal-status-bar {
+    height: auto;
+    min-height: 54px;
+    padding: var(--hig-space-2) var(--hig-space-3);
+    flex-wrap: wrap;
+  }
+
+  .jf-cal-status-text {
+    white-space: normal;
   }
 
   .jf-mobile-nav {

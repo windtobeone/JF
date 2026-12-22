@@ -11,6 +11,7 @@ import {
   currentMonthStr,
   escapeHtml,
   getRoomById,
+  navigateTo,
   reqSeq,
   state,
   todayDateStr,
@@ -86,9 +87,64 @@ function classifyCalendarDay(ds, info, today) {
   };
 }
 
-function handleCalendarCellClick(ds, count, today) {
-  if (count > 0) {
-    $("missedDayBanner").hidden = true;
+const CAL_IDLE_HINT = "点击有记录日期直达详情（同日多条自动筛选），点击漏检或未检日期可快速补录";
+
+export function syncCalendarStatusBar() {
+  const bar = $("calendarStatusBar");
+  const textEl = $("calendarStatusText");
+  const actionsEl = $("calendarStatusActions");
+  const primaryBtn = $("backfillDayBtn");
+  const secondaryBtn = $("dismissMissedDayBtn");
+  if (!bar || !textEl || !actionsEl) return;
+
+  const today = todayDateStr();
+  if (state.selectedMissedDate) {
+    const ds = state.selectedMissedDate;
+    const wk = computeWeekdayZh(ds);
+    bar.setAttribute("data-mode", "backfill");
+    if (ds === today) {
+      textEl.innerHTML = `<strong>今日（${escapeHtml(ds)} ${escapeHtml(wk)}）</strong> 尚未登记巡检，是否立即开始今日机房巡检？`;
+      primaryBtn.textContent = "登记今日巡检";
+    } else if (ds > today) {
+      textEl.innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(wk)}）</strong> 为未来日期，如需提前预填可点击右侧按钮。`;
+      primaryBtn.textContent = "预填该日巡检";
+    } else {
+      textEl.innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(wk)}）</strong> 暂无巡检记录，是否立即补录该日机房日志？`;
+      primaryBtn.textContent = "补录该日巡检";
+    }
+    primaryBtn.hidden = false;
+    secondaryBtn.textContent = "取消";
+    actionsEl.hidden = false;
+    return;
+  }
+
+  if (state.filters.date) {
+    const ds = state.filters.date;
+    const info = (state.calendarData.days || {})[ds];
+    const cnt = info ? info.count : 0;
+    bar.setAttribute("data-mode", "filtered");
+    textEl.innerHTML = `已筛选 <strong>${escapeHtml(ds)}</strong>（共 ${cnt} 条记录），下方列表仅显示该日巡检条目`;
+    primaryBtn.hidden = true;
+    secondaryBtn.textContent = "查看全月";
+    actionsEl.hidden = false;
+    return;
+  }
+
+  bar.setAttribute("data-mode", "idle");
+  textEl.textContent = CAL_IDLE_HINT;
+  actionsEl.hidden = true;
+}
+
+function handleCalendarCellClick(ds, info) {
+  const count = info ? Number(info.count || 0) : 0;
+  if (count === 1 && info.latest_log_id) {
+    state.selectedMissedDate = null;
+    state.filters.date = "";
+    navigateTo(`#log/${info.latest_log_id}`);
+    return;
+  }
+
+  if (count >= 2) {
     state.selectedMissedDate = null;
     state.filters.date = state.filters.date === ds ? "" : ds;
     state.filters.page = 1;
@@ -97,19 +153,14 @@ function handleCalendarCellClick(ds, count, today) {
     return;
   }
 
-  state.selectedMissedDate = ds;
-  const wk = computeWeekdayZh(ds);
-  if (ds === today) {
-    $("missedDayText").innerHTML = `<strong>今日（${escapeHtml(ds)} ${escapeHtml(wk)}）</strong> 尚未登记巡检，是否立即开始今日机房巡检？`;
-    $("backfillDayBtn").textContent = "登记今日巡检";
-  } else if (ds > today) {
-    $("missedDayText").innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(wk)}）</strong> 为未来日期，如需提前预填可点击右侧按钮。`;
-    $("backfillDayBtn").textContent = "预填该日巡检";
-  } else {
-    $("missedDayText").innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(wk)}）</strong> 暂无巡检记录，是否立即补录该日机房日志？`;
-    $("backfillDayBtn").textContent = "补录该日巡检";
+  const hadDateFilter = Boolean(state.filters.date);
+  state.filters.date = "";
+  state.selectedMissedDate = state.selectedMissedDate === ds ? null : ds;
+  renderCalendarGrid();
+  if (hadDateFilter && calendarFilterCallback) {
+    state.filters.page = 1;
+    calendarFilterCallback();
   }
-  $("missedDayBanner").hidden = false;
 }
 
 export function renderCalendarGrid() {
@@ -140,9 +191,10 @@ export function renderCalendarGrid() {
     if (meta.missed) missedDays++;
     if (meta.todayPending) todayPending = true;
     pendingTotal += meta.pendingCount;
+    const isSelected = state.filters.date === ds || state.selectedMissedDate === ds;
 
     cells.push(`
-      <button type="button" class="jf-cal-cell" data-cal-date="${ds}" data-cal-count="${info ? info.count : 0}" data-state="${meta.cellState}" data-today="${ds === today}" data-future="${ds > today}" data-selected="${state.filters.date === ds}" aria-label="${ds} ${meta.ariaStatus}">
+      <button type="button" class="jf-cal-cell" data-cal-date="${ds}" data-state="${meta.cellState}" data-today="${ds === today}" data-future="${ds > today}" data-selected="${isSelected}" aria-label="${ds} ${meta.ariaStatus}">
         <span class="jf-cal-day-num hig-tabular-nums">${d}</span>
         ${meta.subHtml}
       </button>
@@ -153,14 +205,17 @@ export function renderCalendarGrid() {
   const roomPrefix = selectedRoom ? `${selectedRoom.name} · ` : "";
   $("calendarTitle").textContent = `${roomPrefix}${year} 年 ${monthNum} 月打卡日历`;
   const todaySegment = todayPending ? " · 今日未检" : "";
-  $("calendarSummary").textContent = `已巡检 ${checkedDays} 天 · 漏检 ${missedDays} 天${todaySegment} · 待闭环异常 ${pendingTotal} 条（点击日期快速筛选或补录）`;
+  $("calendarSummary").textContent = `已巡检 ${checkedDays} 天 · 漏检 ${missedDays} 天${todaySegment} · 待闭环异常 ${pendingTotal} 条`;
   $("calendarGrid").innerHTML = cells.join("");
 
   $("calendarGrid").querySelectorAll("button[data-cal-date]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      handleCalendarCellClick(btn.getAttribute("data-cal-date"), Number(btn.getAttribute("data-cal-count")), today);
+      const ds = btn.getAttribute("data-cal-date");
+      handleCalendarCellClick(ds, daysMap[ds] || null);
     });
   });
+
+  syncCalendarStatusBar();
 }
 
 // ===========================================================================
