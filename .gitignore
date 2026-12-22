@@ -15,3 +15,14 @@ data/
 *.log
 .DS_Store
 Thumbs.db
+
+# Environment & Local Secrets
+.env
+.env.local
+deploy/nginx/certs/*.key
+deploy/nginx/certs/*.pem
+deploy/nginx/certs/*.crt
+
+# Release Build Artifacts
+dist/
+wheelhouse/

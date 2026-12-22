@@ -54,14 +54,29 @@
 
 ```text
 /root/JF/
-├── AGENTS.md                   # Web Admin HIG 工程规范约束
+├── .dockerignore               # Docker 构建上下文忽略清单（排除非运行时资产）
+├── .env.example                # Docker 与主机共用环境变量模板
+├── .github/
+│   └── workflows/
+│       └── release.yml         # GitHub Actions 自动测试、推 GHCR 镜像与打离线/在线发布包
 ├── .hygieneignore              # 代码卫生扫描白名单（排除上游 hig/ 资产）
-├── README.md                   # 部署、运维、systemd 与备份手册
-├── requirements.txt            # Python 依赖声明
+├── AGENTS.md                   # Web Admin HIG 工程规范约束
+├── Dockerfile                  # python:3.12-slim 运行时镜像（含时区、非 root 降权与健康检查）
+├── docker-compose.yml          # 成品镜像部署编排（含可选 --profile nginx HTTPS 反代）
+├── README.md                   # 双模式（Docker/主机）离线/在线部署、反代与备份手册
+├── requirements.txt            # Python 依赖范围声明
 ├── requirements.lock           # 精确锁定依赖版本
-├── run.sh                      # 服务启动脚本
+├── run.sh                      # 通用主机启动脚本（自动加载 .env 与反代参数）
 ├── deploy/
-│   └── jf-logbook.service      # systemd 常驻守护服务配置（含沙箱加固）
+│   ├── build-release.sh        # 本地/CI 共用发布包构建脚本（主机在线/离线、Docker 离线）
+│   ├── deploy-docker.sh        # Docker 目标主机一键部署/升级脚本（自动识别离线镜像或拉取）
+│   ├── docker-entrypoint.py    # 容器启动入口：对齐 /app/data 权限、设 umask 0077 并降权运行
+│   ├── install-host.sh         # 主机一键安装/升级/卸载脚本（自动识别 wheelhouse 离线安装）
+│   ├── jf-logbook.service      # 本机 systemd 常驻守护配置（兼容保留）
+│   ├── jf-logbook.service.tpl  # 通用参数化 systemd 模板（供 install-host.sh 渲染）
+│   └── nginx/
+│       ├── jf-logbook.conf     # 宿主机 Nginx HTTPS/HTTP 反向代理模板
+│       └── docker-nginx.conf   # Docker Compose Nginx Profile 反向代理模板
 ├── docs/
 │   └── ARCHITECTURE.md         # 本架构与 API 契约文档
 ├── hig/                        # Web Admin HIG 官方令牌与样式资产
@@ -235,3 +250,62 @@
    - 严格引入 `hig-tokens.css` → `hig-base.css` → `hig-components.css`；`frontend/` 零硬编码色值（含 SVG 趋势图全部使用 CSS `var(--hig-*)`）。
    - 所有按钮文案采用明确**动词 + 宾语**；破坏性弹窗遵守 **Plan B**（`[取消] [确认删除]`，初始焦点 `[取消]`）；表单保持 20px `.hig-field-msg` 零 CLS；单槽位 Toast 原位更新；绝不修改 `html/body` 的 `overflow: hidden`。
    - 打印样式 `@media print` 区分单篇打印与月度批量打印（`body[data-print-mode="batch"]`），批量模式每篇日志末尾强制分页装订。
+
+---
+
+## 6. 双模式部署、离线交付与 CI 自动出包规范
+
+为满足「目标服务器无需 `git clone` 源码、在线与纯离线内网环境全覆盖、以 x86_64 Linux 为主」的运维要求，系统实行**构建与部署分离**，Docker 与主机模式共享同一份 `.env` 契约与同一份 `data/` 持久化目录结构。
+
+### 6.1 统一环境变量契约（`.env.example`）
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `TZ` | `Asia/Shanghai` | 运行时区（保障 `now_iso()` 与打卡日历“未检/漏检”零时差） |
+| `JF_IMAGE` | `ghcr.io/windtobeone/jf:latest` | Docker Compose 使用的成品镜像（离线模式自动对齐导入标签） |
+| `JF_BIND_IP` | `0.0.0.0` | Docker 宿主机端口映射地址（前挂宿主机 Nginx 时改为 `127.0.0.1`） |
+| `JF_HOST` | `0.0.0.0` | 主机进程监听地址（前挂本机 Nginx 时改为 `127.0.0.1`） |
+| `JF_PORT` | `8080` | 对外服务监听端口 |
+| `JF_DATA_DIR` | `./data` | 宿主机数据目录（容器内固定 `/app/data` 并挂载自宿主机 `./data`） |
+| `JF_ADMIN_USERNAME` / `JF_ADMIN_PASSWORD` | `admin` / `Admin@123456` | 仅数据库首次初始化时生效 |
+| `JF_COOKIE_SECURE` | `0` | 启用 HTTPS 反向代理后设为 `1` |
+| `JF_PROXY_HEADERS` | `0` | 位于 Nginx 等反代后方时设为 `1`（启用 Uvicorn `--proxy-headers`） |
+| `JF_FORWARDED_ALLOW_IPS` | `127.0.0.1` | 受信反代 IP/CIDR（如本机 `127.0.0.1` 或 Docker 内网网段） |
+| `JF_ENABLE_DOCS` | `0` | 生产默认关闭 OpenAPI 文档页 |
+
+### 6.2 Docker 部署契约（成品镜像 + 离线/在线通用）
+
+- **单进程 & 只读根文件系统**：容器固定以 `--workers 1` 运行 Uvicorn（匹配 SQLite WAL 与内存限流器），`docker-compose.yml` 启用 `read_only: true`、`tmpfs: [/tmp]`、`security_opt: [no-new-privileges:true]`，仅 `/app/data` 挂载持久化卷。
+- **权限对齐与非 `root` 降权**：`deploy/docker-entrypoint.py` 启动时校验/创建 `/app/data` 及 `/app/data/uploads`，统一属主为 `jf:jf`（默认 UID/GID `1000:1000`）并收紧至 `0700`、设 `umask 0077`，随后通过 `os.setgid`/`os.setuid`/`os.execvp` 降权接管 PID 1 运行 Uvicorn，确保 `SIGTERM` 优雅关闭 SQLite 连接。
+- **内置健康检查**：`Dockerfile` 内置纯 Python `urllib.request` 探针检测 `http://127.0.0.1:8080/api/health`，不依赖额外 `curl` 工具。
+- **一键部署脚本**：`deploy/deploy-docker.sh` 自动检测同目录 `image/*.tar.gz` 离线镜像（有则 `docker load`，无则 `docker compose pull`），自动按 `.env.example` 初始化 `.env`（不覆盖已有配置），拉起服务并探活；支持 `--with-nginx` 启用内置 Nginx HTTPS Profile。
+
+### 6.3 通用主机部署契约（离线 wheelhouse / 在线双适配）
+
+- **一键安装与平滑升级**：`deploy/install-host.sh` 兼容任意 `systemd` Linux（x86_64），支持 `--port`、`--bind`、`--user`（默认创建无登录系统用户 `jf`）、`--data-dir`、`--pip-mirror`、`--uninstall`。
+- **离线自动探测**：若发布包根目录存在 `wheelhouse/`，自动以 `pip install --no-index --find-links=<dir>/wheelhouse` 执行纯离线安装；否则在线安装（优先 `requirements.lock`，Python 小版本不匹配时自动回退 `requirements.txt`）。
+- **幂等保数据**：重复执行安装升级或卸载时，严禁覆盖或删除已存在的 `.env` 与 `data/` 目录。
+
+### 6.4 Nginx 反向代理契约
+
+提供宿主机版（`deploy/nginx/jf-logbook.conf`）与容器版（`deploy/nginx/docker-nginx.conf`）两套可选配置：
+- `client_max_body_size 15m;`（适配单张 10MB 照片 + 表单负载）；
+- `proxy_set_header Host $http_host;`（保障后端同源 CSRF 校验通过）；
+- `X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto` 透传（配合 `JF_PROXY_HEADERS=1` 保障真实客户端 IP 限流）；
+- `server_tokens off;`、TLS 1.2/1.3、HSTS（仅 HTTPS）、`proxy_read_timeout 60s`。
+
+### 6.5 GitHub Actions 自动出包流水线（`.github/workflows/release.yml`）
+
+触发条件：推送 `v*` 标签或手动 `workflow_dispatch`。执行流程：
+1. **质量门禁**：在 Python 3.12 环境运行 `pytest -v`，失败直接中止。
+2. **Docker 镜像构建与推送**：构建 `linux/amd64` 镜像并推送 `ghcr.io/<owner>/jf:<tag>` 及 `:latest`。
+3. **离线与在线交付包生成**（由 `deploy/build-release.sh` 统一封装）并上传 GitHub Releases + `SHA256SUMS.txt`：
+   - `jf-logbook-docker-offline-amd64-<ver>.tar.gz`（离线应用镜像 + Compose + 一键脚本 + Nginx 模板）
+   - `jf-logbook-docker-nginx-offline-amd64-<ver>.tar.gz`（可选离线 Nginx 镜像附加包）
+   - `jf-logbook-host-offline-py312-amd64-<ver>.tar.gz` 与 `jf-logbook-host-offline-py311-amd64-<ver>.tar.gz`（纯离线主机包，内置 `wheelhouse/`）
+   - `jf-logbook-host-online-<ver>.tar.gz`（轻量通用主机包，跨 Python 3.10~3.13）
+
+### 6.6 双模式互迁与单活原则
+
+- **无缝迁移**：停用旧实例（保证 SQLite WAL 检查点落盘）后，直接拷贝 `data/` 目录至新模式的 `data/` 路径即可启动，数据库结构与上传照片路径 100% 兼容。
+- **单活约束**：同一份 `data/jf_logbook.db` 同一时间仅允许一个主机进程或一个容器独占访问。
