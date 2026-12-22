@@ -16,6 +16,7 @@ from backend import config
 from backend.database import db_session, init_db, now_iso, now_utc_iso
 from backend.schemas import (
     LogDetailOut,
+    LogListOut,
     LogPayload,
     LoginRequest,
     PasswordChangeRequest,
@@ -836,7 +837,7 @@ def export_logs_csv(
     )
 
 
-@app.get("/api/logs")
+@app.get("/api/logs", response_model=LogListOut)
 def list_logs(
     month: str | None = Query(default=None, pattern=MONTH_PATTERN),
     date: str | None = Query(default=None, pattern=DATE_PATTERN),
@@ -1312,6 +1313,41 @@ async def upload_photos(
     return {"photos": created_photos}
 
 
+def _get_photo_for_write(conn: sqlite3.Connection, photo_id: int, current_user: sqlite3.Row) -> sqlite3.Row:
+    photo = conn.execute(
+        """
+        SELECT p.*, l.created_by AS log_created_by
+        FROM inspection_photos p
+        JOIN inspection_logs l ON l.id = p.log_id
+        WHERE p.id = ?
+        """,
+        (photo_id,),
+    ).fetchone()
+    if not photo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
+    if current_user["role"] != "admin" and photo["log_created_by"] != current_user["id"]:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权操作该照片")
+    return photo
+
+
+def _serve_photo_asset(photo_id: int, *, thumbnail: bool) -> FileResponse:
+    with db_session() as conn:
+        photo = conn.execute(
+            "SELECT file_path, thumb_path, mime_type FROM inspection_photos WHERE id = ?",
+            (photo_id,),
+        ).fetchone()
+        if not photo:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
+    rel_path = photo["thumb_path"] if thumbnail else photo["file_path"]
+    media_type = "image/jpeg" if thumbnail else photo["mime_type"]
+    path = resolve_upload_file(rel_path)
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
 @app.patch("/api/photos/{photo_id}")
 def update_photo_caption(
     photo_id: int,
@@ -1319,19 +1355,7 @@ def update_photo_caption(
     current_user: sqlite3.Row = Depends(get_current_user),
 ):
     with db_session() as conn:
-        photo = conn.execute(
-            """
-            SELECT p.*, l.created_by AS log_created_by
-            FROM inspection_photos p
-            JOIN inspection_logs l ON l.id = p.log_id
-            WHERE p.id = ?
-            """,
-            (photo_id,),
-        ).fetchone()
-        if not photo:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
-        if current_user["role"] != "admin" and photo["log_created_by"] != current_user["id"]:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权修改该照片说明")
+        _get_photo_for_write(conn, photo_id, current_user)
         conn.execute(
             "UPDATE inspection_photos SET caption = ? WHERE id = ?",
             (payload.caption.strip(), photo_id),
@@ -1343,19 +1367,7 @@ def update_photo_caption(
 @app.delete("/api/photos/{photo_id}")
 def delete_photo(photo_id: int, current_user: sqlite3.Row = Depends(get_current_user)):
     with db_session() as conn:
-        photo = conn.execute(
-            """
-            SELECT p.*, l.created_by AS log_created_by
-            FROM inspection_photos p
-            JOIN inspection_logs l ON l.id = p.log_id
-            WHERE p.id = ?
-            """,
-            (photo_id,),
-        ).fetchone()
-        if not photo:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
-        if current_user["role"] != "admin" and photo["log_created_by"] != current_user["id"]:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权删除该照片")
+        photo = _get_photo_for_write(conn, photo_id, current_user)
         file_path, thumb_path = photo["file_path"], photo["thumb_path"]
         conn.execute("DELETE FROM inspection_photos WHERE id = ?", (photo_id,))
 
@@ -1365,30 +1377,12 @@ def delete_photo(photo_id: int, current_user: sqlite3.Row = Depends(get_current_
 
 @app.get("/api/photos/{photo_id}/file")
 def get_photo_file(photo_id: int, _current_user: sqlite3.Row = Depends(get_current_user)):
-    with db_session() as conn:
-        photo = conn.execute("SELECT file_path, mime_type FROM inspection_photos WHERE id = ?", (photo_id,)).fetchone()
-        if not photo:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
-    path = resolve_upload_file(photo["file_path"])
-    return FileResponse(
-        path,
-        media_type=photo["mime_type"],
-        headers={"Cache-Control": "private, max-age=86400"},
-    )
+    return _serve_photo_asset(photo_id, thumbnail=False)
 
 
 @app.get("/api/photos/{photo_id}/thumb")
 def get_photo_thumb(photo_id: int, _current_user: sqlite3.Row = Depends(get_current_user)):
-    with db_session() as conn:
-        photo = conn.execute("SELECT thumb_path FROM inspection_photos WHERE id = ?", (photo_id,)).fetchone()
-        if not photo:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="照片不存在")
-    path = resolve_upload_file(photo["thumb_path"])
-    return FileResponse(
-        path,
-        media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=86400"},
-    )
+    return _serve_photo_asset(photo_id, thumbnail=True)
 
 
 # ---------------------------------------------------------------------------

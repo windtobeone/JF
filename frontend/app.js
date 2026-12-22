@@ -1492,7 +1492,7 @@ function renderDetailPaper(d) {
   const resolveBtn = $("openResolveModalBtn");
   if (resolveBtn) {
     resolveBtn.addEventListener("click", () => {
-      $("resolveStatusSelect").value = d.resolution_status === "resolved" ? "resolved" : "resolved";
+      $("resolveStatusSelect").value = "resolved";
       $("resolveNoteInput").value = d.resolution_note || "";
       $("resolveNoteMsg").textContent = "";
       openModal("resolveModalBackdrop", $("resolveNoteInput"));
@@ -1979,7 +1979,7 @@ function renderEditorPhotos() {
             <button type="button" class="jf-photo-remove-btn" data-remove-photo="${idx}" aria-label="移除该照片">✕</button>
           </div>
           <input type="text" class="hig-input" data-size="sm" data-photo-caption="${idx}" value="${escapeHtml(p.caption)}" placeholder="图片说明（如：电表读数）" maxlength="200" />
-          ${p.failed ? `<span class="jf-photo-status-tag">上次上传失败，重新点击保存即可续传</span>` : ""}
+          ${p.failed ? `<span class="jf-photo-status-tag">${escapeHtml(p.errorMsg || "上传失败")}，重新点击保存即可续传</span>` : ""}
         </div>
       `
     )
@@ -2123,10 +2123,12 @@ async function submitInspectionForm(event) {
             np.file_url = created.file_url;
             np.origCaption = created.caption || "";
             np.failed = false;
+            np.errorMsg = "";
             delete np.file;
           }
-        } catch {
+        } catch (err) {
           np.failed = true;
+          np.errorMsg = err?.message || "上传失败";
           failedCount++;
         }
         updateUploadProgress(i + 1, newPhotos.length);

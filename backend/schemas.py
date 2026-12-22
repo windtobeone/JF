@@ -294,6 +294,22 @@ class LogSummaryOut(BaseModel):
     updated_at: str
 
 
+class LogListSummaryOut(BaseModel):
+    total_count: int
+    abnormal_count: int
+    pending_count: int
+    photo_count: int
+    today_count: int
+
+
+class LogListOut(BaseModel):
+    items: list[LogSummaryOut]
+    total: int
+    page: int
+    page_size: int
+    summary: LogListSummaryOut
+
+
 class LogDetailOut(LogPayload):
     id: int
     room_id: int

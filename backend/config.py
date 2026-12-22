@@ -16,10 +16,6 @@ APP_VERSION = "1.3.0"
 APP_TITLE = "机房巡检手账"
 ENABLE_DOCS = os.getenv("JF_ENABLE_DOCS", "0").lower() in ("1", "true", "yes")
 
-# Server
-HOST = os.getenv("JF_HOST", "0.0.0.0")
-PORT = int(os.getenv("JF_PORT", "8080"))
-
 # Authentication & Session
 SESSION_COOKIE_NAME = "jf_session"
 SESSION_TTL_DAYS = int(os.getenv("JF_SESSION_TTL_DAYS", "7"))
