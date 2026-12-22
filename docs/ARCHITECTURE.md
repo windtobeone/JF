@@ -78,7 +78,8 @@
 │       ├── jf-logbook.conf     # 宿主机 Nginx HTTPS/HTTP 反向代理模板
 │       └── docker-nginx.conf   # Docker Compose Nginx Profile 反向代理模板
 ├── docs/
-│   └── ARCHITECTURE.md         # 本架构与 API 契约文档
+│   ├── ARCHITECTURE.md         # 本架构与 API 契约文档
+│   └── DEPLOYMENT.md           # 双模式生产部署、Nginx 反代、迁移与排障手册
 ├── hig/                        # Web Admin HIG 官方令牌与样式资产
 │   ├── tokens/hig-tokens.css
 │   └── styles/{hig-base.css, hig-components.css}

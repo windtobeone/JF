@@ -18,6 +18,8 @@
 
 ## 快速部署指南（目标主机均无需 `git clone`）
 
+> 完整选型流程、操作检查清单与常见排障请查阅：[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+
 前往本仓库 **GitHub Releases** 页面下载对应发布包（或直接拉取 GHCR 镜像），支持以下 4 种场景：
 
 ### 场景 A：Docker 纯离线部署（推荐，免疫宿主机系统与 Python 差异）
@@ -141,6 +143,7 @@ docker compose up -d
   bash deploy/build-release.sh --host-online --version v1.3.0
   bash deploy/build-release.sh --host-offline --py-version 3.12 --version v1.3.0
   ```
-- **架构与 API 契约文档**：[docs/ARCHITECTURE.md](file:///root/JF/docs/ARCHITECTURE.md)
+- **生产部署与运维手册**：[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- **架构与 API 契约文档**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - **自动化接口测试**：`.venv/bin/pytest -v`
 - **Web Admin HIG 静态合规校验**：`python3 /root/.gemini/config/plugins/web-admin-hig/scripts/verify_hig.py --target frontend`
