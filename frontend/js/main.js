@@ -63,7 +63,7 @@ import {
 // ===========================================================================
 async function handleHashRoute() {
   if (!state.user) return;
-  if (state.activeModalId) closeModal(state.activeModalId, { restoreFocus: false });
+  if (state.activeModalId) closeModal(state.activeModalId, { restoreFocus: false, consumeHistory: true });
 
   const raw = (window.location.hash || "#journal").replace(/^#/, "");
   const [route, arg] = raw.split("/");
@@ -151,18 +151,17 @@ function wireAuthAndShellEvents() {
   });
 
   $("mobileAccountBtn").addEventListener("click", () => openModal("mobileAccountBackdrop"));
-  $("drawerRoomsBtn").addEventListener("click", () => {
-    closeModal("mobileAccountBackdrop", { restoreFocus: false });
-    navigateTo("#rooms");
-  });
-  $("drawerUsersBtn").addEventListener("click", () => {
-    closeModal("mobileAccountBackdrop", { restoreFocus: false });
-    navigateTo("#users");
-  });
-  $("drawerPwdBtn").addEventListener("click", () => {
-    closeModal("mobileAccountBackdrop", { restoreFocus: false });
-    openPasswordModal();
-  });
+  const navigateFromDrawer = (targetHash) => {
+    if (window.location.hash === targetHash) {
+      closeModal("mobileAccountBackdrop", { restoreFocus: false });
+      return;
+    }
+    closeModal("mobileAccountBackdrop", { restoreFocus: false, consumeHistory: true });
+    navigateTo(targetHash, true);
+  };
+  $("drawerRoomsBtn").addEventListener("click", () => navigateFromDrawer("#rooms"));
+  $("drawerUsersBtn").addEventListener("click", () => navigateFromDrawer("#users"));
+  $("drawerPwdBtn").addEventListener("click", () => openPasswordModal());
 
   $("headerNewLogBtn").addEventListener("click", () => navigateTo("#create"));
   $("sidebarPwdBtn").addEventListener("click", openPasswordModal);

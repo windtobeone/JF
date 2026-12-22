@@ -74,18 +74,27 @@ function guardBackgroundScroll(event) {
   }
 }
 
+let modalHistoryActive = false;
+let ignoreNextPopstate = false;
+
 export function openModal(backdropId, initialFocusEl = null) {
   closeRowMenu();
   const backdrop = $(backdropId);
   if (!backdrop) return;
   if (state.activeModalId && state.activeModalId !== backdropId) {
-    closeModal(state.activeModalId, { restoreFocus: false });
+    closeModal(state.activeModalId, { restoreFocus: false, keepHistory: true });
   }
   const activeEl = document.activeElement;
   if (!activeEl || !activeEl.closest(".hig-backdrop")) {
     state.lastFocusedEl = activeEl;
   }
   state.activeModalId = backdropId;
+  if (!modalHistoryActive) {
+    window.history.pushState({ jfModal: backdropId }, "", window.location.href);
+    modalHistoryActive = true;
+  } else {
+    window.history.replaceState({ jfModal: backdropId }, "", window.location.href);
+  }
   backdrop.hidden = false;
   requestAnimationFrame(() => {
     backdrop.setAttribute("data-state", "open");
@@ -96,7 +105,10 @@ export function openModal(backdropId, initialFocusEl = null) {
   document.addEventListener("touchmove", guardBackgroundScroll, { passive: false });
 }
 
-export function closeModal(backdropId, { restoreFocus = true } = {}) {
+export function closeModal(
+  backdropId,
+  { restoreFocus = true, fromPopstate = false, keepHistory = false, consumeHistory = false } = {}
+) {
   const backdrop = $(backdropId);
   if (!backdrop) return;
   backdrop.setAttribute("data-state", "closed");
@@ -109,6 +121,16 @@ export function closeModal(backdropId, { restoreFocus = true } = {}) {
     state.activeModalId = null;
     document.removeEventListener("wheel", guardBackgroundScroll);
     document.removeEventListener("touchmove", guardBackgroundScroll);
+    if (fromPopstate || consumeHistory) {
+      modalHistoryActive = false;
+    } else if (!keepHistory && modalHistoryActive) {
+      modalHistoryActive = false;
+      ignoreNextPopstate = true;
+      window.history.back();
+      setTimeout(() => {
+        ignoreNextPopstate = false;
+      }, 120);
+    }
     if (
       restoreFocus &&
       state.lastFocusedEl &&
@@ -123,6 +145,42 @@ export function closeModal(backdropId, { restoreFocus = true } = {}) {
 }
 
 export function initModalKeyboard() {
+  window.addEventListener("popstate", () => {
+    if (ignoreNextPopstate) {
+      ignoreNextPopstate = false;
+      return;
+    }
+    if (state.activeModalId) {
+      closeModal(state.activeModalId, { fromPopstate: true });
+    } else {
+      modalHistoryActive = false;
+    }
+  });
+
+  document.querySelectorAll(".hig-drawer").forEach((drawer) => {
+    let startX = 0;
+    let startY = 0;
+    drawer.addEventListener(
+      "touchstart",
+      (e) => {
+        startX = e.changedTouches[0]?.clientX || 0;
+        startY = e.changedTouches[0]?.clientY || 0;
+      },
+      { passive: true }
+    );
+    drawer.addEventListener(
+      "touchend",
+      (e) => {
+        const dx = (e.changedTouches[0]?.clientX || 0) - startX;
+        const dy = (e.changedTouches[0]?.clientY || 0) - startY;
+        if (dx > 60 && Math.abs(dx) > Math.abs(dy) * 1.4 && state.activeModalId) {
+          closeModal(state.activeModalId);
+        }
+      },
+      { passive: true }
+    );
+  });
+
   document.addEventListener("keydown", (event) => {
     if (!state.activeModalId) return;
     const backdrop = $(state.activeModalId);
@@ -347,7 +405,7 @@ export function resetSessionState() {
   timers.search = null;
   revokeNewPhotoUrls();
   closeRowMenu();
-  if (state.activeModalId) closeModal(state.activeModalId, { restoreFocus: false });
+  if (state.activeModalId) closeModal(state.activeModalId, { restoreFocus: false, consumeHistory: true });
 
   Object.keys(reqSeq).forEach((k) => {
     reqSeq[k] += 1;

@@ -257,7 +257,7 @@
    - `#users`：人员管理页（仅 `admin`）
 2. **Web Admin HIG 与移动端响应式契约**：
    - 严格引入 `hig-tokens.css` → `hig-base.css` → `hig-components.css`；`frontend/` 零硬编码色值（含 SVG 趋势图全部使用 CSS `var(--hig-*)`）。
-   - 所有按钮文案采用明确**动词 + 宾语**；破坏性弹窗遵守 **Plan B**（`[取消] [确认删除]`，初始焦点 `[取消]`）；表单保持 20px `.hig-field-msg` 零 CLS；单槽位 Toast 原位更新；绝不修改 `html/body` 的 `overflow: hidden`。
+   - 所有按钮文案采用明确**动词 + 宾语**；破坏性弹窗遵守 **Plan B**（`[取消] [确认删除]`，初始焦点 `[取消]`）；表单保持 20px `.hig-field-msg` 零 CLS；单槽位 Toast 原位更新；绝不修改 `html/body` 的 `overflow: hidden`；全站抽屉/弹窗/照片灯箱接入轻量 `history.pushState`/`popstate` 接管，支持手机全面屏边缘侧滑返回直接关闭弹层而不退出系统（右侧抽屉同时支持向右轻滑关闭）。
    - **移动端导航、筛选与打印导出契约（`< 768px`）**：
      - 底部主导航栏（`巡检手账` / `+ 记一笔` / `我的账号`）仅在一级视图（`journal`、`rooms`、`users`）显示；进入二级任务视图（`editor`、`detail`、`print`）通过 `body[data-view]` 自动隐藏主导航栏，释放竖屏阅读空间并避免填表页误触跳出。填表页操作区（左对齐 `[保存日志] [取消]`）在移动端升级为底部吸顶毛玻璃动作条并适配安全区；`.jf-mobile-tab-primary` 在任何状态下均锁定 `--hig-text-on-accent` 保持高对比度。
      - **极简首屏与按需异常提醒**：主页不放置重复的静态 KPI 卡片，仅在当前筛选范围内存在待闭环异常（`pending_count > 0`）时动态展示一条可一键筛选的待闭环提醒横幅，正常状态下零额外占屏。
