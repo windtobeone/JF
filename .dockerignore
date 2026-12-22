@@ -1,0 +1,43 @@
+# Git & CI
+.git/
+.github/
+.gitignore
+.hygieneignore
+
+# Python caches & virtualenvs
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+pytest.ini
+
+# Runtime data, local secrets & release artifacts
+data/
+dist/
+wheelhouse/
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Docs & non-runtime tooling
+docs/
+.agents/
+AGENTS.md
+README.md
+deploy/nginx/certs/*.key
+deploy/nginx/certs/*.pem
+deploy/nginx/certs/*.crt
+
+# Upstream HIG non-runtime assets (only styles/ and tokens/hig-tokens.css are needed at runtime)
+hig/showcase/
+hig/templates/
+hig/scripts/
+hig/tokens/tokens.json
+hig/tokens/hig-tailwind.preset.js
+hig/PR-CHECKLIST.md
+hig/README.md
+

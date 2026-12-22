@@ -1,0 +1,199 @@
+name: Release Artifacts (Docker + Host Bundles)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "发布版本号（留空则自动读取 backend/config.py，如 v1.3.0）"
+        required: false
+        default: ""
+      publish_release:
+        description: "是否同步发布到 GitHub Releases（取消勾选则仅构建并上传 Actions 产物做演练）"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  test:
+    name: Automated Test & Script Lint Gate
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.lock
+
+      - name: Install pinned dependencies
+        run: pip install -r requirements.lock
+
+      - name: Run pytest suite
+        run: pytest -v
+
+      - name: Lint deployment shell scripts
+        run: |
+          bash -n run.sh
+          bash -n deploy/install-host.sh
+          bash -n deploy/deploy-docker.sh
+          bash -n deploy/build-release.sh
+
+  release:
+    name: Build Docker Image & Offline/Online Bundles (linux/amd64)
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VER="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+          else
+            APP_VER="$(python3 -c 'import re; t=open("backend/config.py").read(); print(re.search(r"^APP_VERSION\s*=\s*\"([^\"]+)\"", t, re.M).group(1))')"
+            VER="v${APP_VER}"
+          fi
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${VER#v}" >> "$GITHUB_OUTPUT"
+          echo "image_repo=ghcr.io/${REPO_LOWER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved VERSION=${VER}, IMAGE_REPO=ghcr.io/${REPO_LOWER}"
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Docker image (linux/amd64)
+        run: |
+          docker build \
+            --platform linux/amd64 \
+            --build-arg "APP_VERSION=${{ steps.meta.outputs.app_version }}" \
+            -t "jf-logbook:${{ steps.meta.outputs.version }}" \
+            -t "${{ steps.meta.outputs.image_repo }}:${{ steps.meta.outputs.version }}" \
+            -t "${{ steps.meta.outputs.image_repo }}:latest" \
+            .
+
+      - name: Smoke-test built Docker container (read-only rootfs + non-root user + security headers)
+        run: |
+          mkdir -p /tmp/jf-smoke-data
+          docker run -d \
+            --name jf-smoke \
+            --read-only \
+            --tmpfs /tmp:size=64m,noexec,nosuid \
+            --security-opt no-new-privileges:true \
+            -p 127.0.0.1:18080:8080 \
+            -v /tmp/jf-smoke-data:/app/data \
+            -e TZ=Asia/Shanghai \
+            "jf-logbook:${{ steps.meta.outputs.version }}"
+
+          trap 'docker rm -f jf-smoke >/dev/null 2>&1 || true' EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/api/health >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$READY" -ne 1 ]]; then
+            docker logs jf-smoke
+            exit 1
+          fi
+
+          # Verify PID 1 (uvicorn) dropped root to uid 1000 (jf) and security headers / blocked docs work
+          docker exec jf-smoke python -c "s=open('/proc/1/status').read(); assert 'Uid:\t1000\t1000\t1000\t1000' in s, s; print('PID 1 uid=1000 verified')"
+          curl -fsSI http://127.0.0.1:18080/ | grep -qi "x-content-type-options: nosniff"
+          curl -fsSI http://127.0.0.1:18080/ | grep -qi "x-frame-options: DENY"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/docs)" = "404"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/logs)" = "401"
+          echo "[PASS] Docker container smoke gate succeeded!"
+
+      - name: Push Docker image to GHCR
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        run: |
+          docker push "${{ steps.meta.outputs.image_repo }}:${{ steps.meta.outputs.version }}"
+          docker push "${{ steps.meta.outputs.image_repo }}:latest"
+
+      - name: Export offline Docker images & package all release bundles
+        run: |
+          docker save "jf-logbook:${{ steps.meta.outputs.version }}" | gzip > /tmp/jf-logbook-image.tar.gz
+          docker pull --platform linux/amd64 nginx:1.27-alpine
+          docker save nginx:1.27-alpine | gzip > /tmp/nginx-image.tar.gz
+
+          bash deploy/build-release.sh \
+            --version "${{ steps.meta.outputs.version }}" \
+            --host-online \
+            --host-offline --py-version 3.12 \
+            --docker-offline \
+            --image-archive /tmp/jf-logbook-image.tar.gz \
+            --image-tag "jf-logbook:${{ steps.meta.outputs.version }}" \
+            --docker-nginx-offline \
+            --nginx-archive /tmp/nginx-image.tar.gz
+
+          bash deploy/build-release.sh \
+            --version "${{ steps.meta.outputs.version }}" \
+            --host-offline --py-version 3.11
+
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload workflow build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jf-logbook-release-${{ steps.meta.outputs.version }}
+          path: dist/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ steps.meta.outputs.version }}
+          IMAGE_REPO: ${{ steps.meta.outputs.image_repo }}
+        run: |
+          cat > /tmp/release-notes.md <<EOF
+          ## 机房巡检手账（JF Inspection Logbook）${VER}
+
+          ### 在线 Docker 镜像（linux/amd64）
+          \`${IMAGE_REPO}:${VER}\` / \`${IMAGE_REPO}:latest\`
+
+          ### 离线与通用交付包（目标主机均无需 git clone）
+          - **Docker 纯离线完整包**：\`jf-logbook-docker-offline-amd64-${VER}.tar.gz\`（解压后运行 \`bash deploy-docker.sh\`）
+          - **Docker 离线 Nginx 附加包（可选）**：\`jf-logbook-docker-nginx-offline-amd64-${VER}.tar.gz\`
+          - **主机纯离线包（Python 3.12 / 3.11 x86_64）**：\`jf-logbook-host-offline-py312-amd64-${VER}.tar.gz\` / \`py311\`（解压后运行 \`sudo bash deploy/install-host.sh\`）
+          - **主机轻量在线包（Python 3.10~3.13 通用）**：\`jf-logbook-host-online-${VER}.tar.gz\`
+          - **完整校验清单**：\`SHA256SUMS.txt\`
+          EOF
+
+          if gh release view "${VER}" >/dev/null 2>&1; then
+            gh release upload "${VER}" dist/* --clobber
+            gh release edit "${VER}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "${VER}" dist/* \
+              --title "JF Inspection Logbook ${VER}" \
+              --notes-file /tmp/release-notes.md
+          fi
