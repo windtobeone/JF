@@ -87,7 +87,7 @@ function classifyCalendarDay(ds, info, today) {
   };
 }
 
-const CAL_IDLE_HINT = "点击有记录日期直达详情（同日多条自动筛选），点击漏检或未检日期可快速补录";
+const CAL_IDLE_HINT = "点日期查看详情，点漏检或未检日快速补录";
 
 export function syncCalendarStatusBar() {
   const bar = $("calendarStatusBar");
@@ -100,17 +100,17 @@ export function syncCalendarStatusBar() {
   const today = todayDateStr();
   if (state.selectedMissedDate) {
     const ds = state.selectedMissedDate;
-    const wk = computeWeekdayZh(ds);
+    const shortWk = computeWeekdayZh(ds).replace("星期", "周");
     bar.setAttribute("data-mode", "backfill");
     if (ds === today) {
-      textEl.innerHTML = `<strong>今日（${escapeHtml(ds)} ${escapeHtml(wk)}）</strong> 尚未登记巡检，是否立即开始今日机房巡检？`;
-      primaryBtn.textContent = "登记今日巡检";
+      textEl.innerHTML = `<strong class="jf-cal-status-main hig-tabular-nums">${escapeHtml(ds)} ${escapeHtml(shortWk)}</strong><span class="jf-cal-status-sub">今日尚未巡检</span>`;
+      primaryBtn.textContent = "登记巡检";
     } else if (ds > today) {
-      textEl.innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(wk)}）</strong> 为未来日期，如需提前预填可点击右侧按钮。`;
-      primaryBtn.textContent = "预填该日巡检";
+      textEl.innerHTML = `<strong class="jf-cal-status-main hig-tabular-nums">${escapeHtml(ds)} ${escapeHtml(shortWk)}</strong><span class="jf-cal-status-sub">未来日期可预填</span>`;
+      primaryBtn.textContent = "预填巡检";
     } else {
-      textEl.innerHTML = `<strong>${escapeHtml(ds)}（${escapeHtml(wk)}）</strong> 暂无巡检记录，是否立即补录该日机房日志？`;
-      primaryBtn.textContent = "补录该日巡检";
+      textEl.innerHTML = `<strong class="jf-cal-status-main hig-tabular-nums">${escapeHtml(ds)} ${escapeHtml(shortWk)}</strong><span class="jf-cal-status-sub">暂无巡检记录</span>`;
+      primaryBtn.textContent = "补录巡检";
     }
     primaryBtn.hidden = false;
     secondaryBtn.textContent = "取消";
@@ -123,7 +123,7 @@ export function syncCalendarStatusBar() {
     const info = (state.calendarData.days || {})[ds];
     const cnt = info ? info.count : 0;
     bar.setAttribute("data-mode", "filtered");
-    textEl.innerHTML = `已筛选 <strong>${escapeHtml(ds)}</strong>（共 ${cnt} 条记录），下方列表仅显示该日巡检条目`;
+    textEl.innerHTML = `<strong class="jf-cal-status-main hig-tabular-nums">${escapeHtml(ds)} · 共 ${cnt} 条</strong><span class="jf-cal-status-sub">已筛选该日记录</span>`;
     primaryBtn.hidden = true;
     secondaryBtn.textContent = "查看全月";
     actionsEl.hidden = false;
@@ -131,7 +131,7 @@ export function syncCalendarStatusBar() {
   }
 
   bar.setAttribute("data-mode", "idle");
-  textEl.textContent = CAL_IDLE_HINT;
+  textEl.innerHTML = `<span class="jf-cal-status-idle">${CAL_IDLE_HINT}</span>`;
   actionsEl.hidden = true;
 }
 

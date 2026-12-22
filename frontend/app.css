@@ -929,21 +929,35 @@ a,
 .jf-cal-status-text {
   min-width: 0;
   flex: 1;
+  display: flex;
+  align-items: baseline;
+  gap: var(--hig-space-2);
+  overflow: hidden;
+}
+
+.jf-cal-status-sub,
+.jf-cal-status-idle {
   font-size: var(--hig-text-caption-size);
+  line-height: 18px;
   color: var(--hig-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.jf-cal-status-bar[data-mode="backfill"] .jf-cal-status-text,
-.jf-cal-status-bar[data-mode="filtered"] .jf-cal-status-text {
+.jf-cal-status-main {
   font-size: var(--hig-text-body-size);
+  line-height: 20px;
+  font-weight: 600;
   color: var(--hig-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .jf-cal-status-actions {
   flex-shrink: 0;
+  flex-wrap: nowrap;
 }
 
 /* ==========================================================================
@@ -1202,14 +1216,33 @@ a,
   }
 
   .jf-cal-status-bar {
-    height: auto;
-    min-height: 54px;
-    padding: var(--hig-space-2) var(--hig-space-3);
-    flex-wrap: wrap;
+    height: 58px;
+    padding: 0 var(--hig-space-3);
+    gap: var(--hig-space-2);
+    flex-wrap: nowrap;
   }
 
   .jf-cal-status-text {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  .jf-cal-status-main {
+    font-size: 13px;
+    line-height: 18px;
+    max-width: 100%;
+  }
+
+  .jf-cal-status-sub {
+    line-height: 16px;
+    max-width: 100%;
+  }
+
+  .jf-cal-status-idle {
     white-space: normal;
+    line-height: 17px;
   }
 
   .jf-mobile-nav {
