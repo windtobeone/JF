@@ -1,6 +1,6 @@
 # 机房巡检手账（JF Inspection Logbook）架构与 API 契约文档
 
-> 版本：v1.2.0（多机房管理 + P0/P1 全量版）  
+> 版本：v1.3.0（安全加固 + 代码卫生 + 模块化架构版）  
 > 状态：定稿（与前后端代码 100% 同步）  
 > 设计规范：Web Admin HIG（Apple Minimal High-Translucency / Sky Blue `#2B7DE9` / 36px Comfortable / Mobile-First 响应式）
 
@@ -36,9 +36,13 @@
    - 前端接入标准 Hash 路由（`#journal` / `#log/:id` / `#create` / `#create/:date` / `#edit/:id` / `#rooms` / `#users` / `#print`），完美兼容手机左滑返回键、页面刷新保持定位与日志直链分享。
    - 主页提供可折叠**月度温湿度 & 用电量趋势图**（纯 SVG + `--hig-*` 令牌，零第三方图表依赖），联动机房筛选并按机房独立计算电表增量（避免跨机房电表相减失真）。
    - 支持单篇 A4 纸质还原打印与**整月批量 A4 打印装订版**（按日期正序排列，每篇日志自动分页 `page-break-after: always`）。
-6. **账号鉴权、安全防护与常驻守护**
-   - 关闭公开注册，仅管理员可在「人员管理」中新增/停用账号与重置密码；服务端 SQLite Session + `HttpOnly; SameSite=Lax` Cookie（7 天 / 30 天）；图片接口全链路鉴权；登录滑动窗口防爆破限流。
-   - 提供标准 `systemd` 服务单元 `deploy/jf-logbook.service` 实现开机自启与崩溃自动拉起。
+6. **账号鉴权、纵深安全防护与常驻守护（v1.3.0 加固）**
+   - 关闭公开注册，仅管理员可在「人员管理」中新增/停用账号与重置密码；服务端 SQLite Session + `HttpOnly; SameSite=Lax` Cookie（7 天 / 30 天）；图片接口全链路鉴权。
+   - 登录防爆破采用**有界容量双桶滑动窗口限流**（`ip:username` 10 次/5 分钟 + `ip` 全局 30 次/5 分钟，自动淘汰过期键防内存泄漏），并对不存在账号执行等耗时 PBKDF2 虚拟校验防止账号枚举计时侧信道。
+   - **Cookie 写接口 CSRF 纵深防护**：对所有状态变更 API（`POST`/`PUT`/`PATCH`/`DELETE`）校验同源 `Origin`/`Referer` 或自定义头 `X-Requested-With: fetch`。
+   - **上传与导出安全**：照片上传流式截断单文件上限（≤ 10MB）、Pillow 像素上限防解压炸弹（`25M` 像素）、线程池异步卸载防阻塞事件循环、事务内二次校验防并发突破 12 张上限；CSV 导出自动中和 `= / + / @ / \t / \r` 及非负数 `-` 公式注入；全接口强制校验真实日历日与合法 `YYYY-MM` 月份。
+   - **生产 HTTP 安全头与静态防陈旧**：全局注入 `CSP`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: same-origin`；默认关闭 `/docs` `/redoc` `/openapi.json`（仅 `JF_ENABLE_DOCS=1` 开启）；仅挂载运行时必需的 HIG CSS，不暴露 `tokens.json`；`GET /` 强制 `Cache-Control: no-cache, no-store, must-revalidate` 且前端静态资产附带版本参数。
+   - **宿主机与服务加固**：`data/` 目录 `0700`、SQLite 主库 `0600`；`deploy/jf-logbook.service` 启用 `UMask=0077`、`NoNewPrivileges=true`、`PrivateTmp=true` 沙箱隔离。
 
 ---
 
@@ -51,11 +55,13 @@
 ```text
 /root/JF/
 ├── AGENTS.md                   # Web Admin HIG 工程规范约束
+├── .hygieneignore              # 代码卫生扫描白名单（排除上游 hig/ 资产）
 ├── README.md                   # 部署、运维、systemd 与备份手册
-├── requirements.txt            # Python 依赖清单
+├── requirements.txt            # Python 依赖声明
+├── requirements.lock           # 精确锁定依赖版本
 ├── run.sh                      # 服务启动脚本
 ├── deploy/
-│   └── jf-logbook.service      # systemd 常驻守护服务配置
+│   └── jf-logbook.service      # systemd 常驻守护服务配置（含沙箱加固）
 ├── docs/
 │   └── ARCHITECTURE.md         # 本架构与 API 契约文档
 ├── hig/                        # Web Admin HIG 官方令牌与样式资产
@@ -63,25 +69,42 @@
 │   └── styles/{hig-base.css, hig-components.css}
 ├── backend/
 │   ├── __init__.py
-│   ├── config.py               # 路径、端口、安全与上传限制配置
-│   ├── database.py             # SQLite WAL 初始化、建表、幂等字段迁移与默认管理员初始化
-│   ├── security.py             # PBKDF2 密码哈希、Session 管理、登录限流
-│   ├── schemas.py              # Pydantic 请求/响应模型
+│   ├── config.py               # 路径、安全与上传限制配置
+│   ├── database.py             # SQLite WAL 初始化、权限收紧、幂等迁移与默认管理员初始化
+│   ├── security.py             # PBKDF2 密码哈希、等耗时校验、有界双桶限流、CSRF 校验
+│   ├── schemas.py              # Pydantic 请求/响应模型（含严格日历校验与列表响应模型）
+│   ├── deps.py                 # 认证依赖、RBAC 守卫、日期校验与公用日志组装
+│   ├── routers/
+│   │   ├── __init__.py
+│   │   ├── auth.py             # 登录、登出、当前用户、改密
+│   │   ├── users.py            # 人员账号管理（仅 admin）
+│   │   ├── rooms.py            # 机房位置管理（仅 admin 变更）
+│   │   ├── logs.py             # 巡检日志 CRUD、日历、趋势、读数参考、闭环、打印、CSV
+│   │   └── photos.py           # 照片异步上传、说明修改、删除与鉴权流式输出
 │   ├── services/
 │   │   ├── __init__.py
-│   │   ├── image_service.py    # 图片真伪校验、EXIF 纠偏、原图与缩略图落盘
-│   │   └── inspection_service.py # 星期计算、异常计数、数值解析趋势、CSV 导出
-│   └── main.py                 # FastAPI 应用入口与全部 REST API
+│   │   ├── image_service.py    # 图片防炸弹校验、EXIF 纠偏、原图与缩略图落盘
+│   │   └── inspection_service.py # 星期计算、异常计数、分机房趋势、防公式注入 CSV 导出
+│   └── main.py                 # FastAPI 应用装配、安全响应头中间件、路由与静态资源挂载
 ├── frontend/
 │   ├── index.html              # 响应式单页应用（PC 侧栏 + 移动端底部栏 + 批量打印区）
 │   ├── manifest.json           # PWA 清单
 │   ├── icon.svg                # 应用图标
 │   ├── app.css                 # 业务扩展样式（100% --hig-* 令牌，含日历、趋势图、A4 批量打印）
-│   └── app.js                  # Hash 路由、日历、趋势图、异常闭环、水印分张上传、灯箱、人员管理
+│   └── js/                     # 原生 ES Module 分层模块（零构建依赖）
+│       ├── state.js            # 常量定义、全局状态、路由与通用格式化工具
+│       ├── api.js              # 统一请求封装（含 CSRF 头）、请求序列防竞态、会话清理
+│       ├── ui.js               # 单槽位 Toast、弹窗焦点陷阱、主题、侧栏提示、悬浮行菜单
+│       ├── calendar_trends.js  # 月度打卡日历（未检/漏检区分）与 SVG 趋势图
+│       ├── journal.js          # 手账卡片时间轴、固定列宽表格、Option A 分页
+│       ├── detail_print.js     # 《机房日志》还原详情、异常闭环、灯箱、月度批量打印
+│       ├── editor.js           # 巡检填报、异常备注引导、上次抄表提示、水印压缩与逐张续传
+│       ├── admin.js            # 机房管理与人员管理（HIG 2 直出 + 悬浮 ··· 菜单）
+│       └── main.js             # 应用入口、Hash 路由分发与事件绑定
 ├── tests/
-│   └── test_api.py             # 端到端接口、权限、迁移与 P0/P1 全功能自动化测试
-└── data/                       # 运行时持久化目录（Git 忽略）
-    ├── jf_logbook.db           # SQLite 主库
+│   └── test_api.py             # 端到端接口、安全防护、权限、迁移自动化测试
+└── data/                       # 运行时持久化目录（0700，Git 忽略）
+    ├── jf_logbook.db           # SQLite 主库（0600）
     └── uploads/YYYY/MM/        # 按年月归档的原图与缩略图
 ```
 
@@ -157,7 +180,7 @@
 
 ### 4.1 健康检查、认证、人员与机房管理
 
-- `GET /api/health` → `200 { "status": "ok", "version": "1.2.0" }`
+- `GET /api/health` → `200 { "status": "ok", "version": "1.3.0" }`
 - `POST /api/auth/login` (`{ username, password, remember_me }`) → `200 { user }` + Set-Cookie（限流 10 次 / 5 分钟）
 - `POST /api/auth/logout` → `200 { "ok": true }`
 - `GET /api/auth/me` → `200 { user }`
