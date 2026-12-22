@@ -1,4 +1,4 @@
-"""Password hashing (PBKDF2-HMAC-SHA256), session token helpers, and login rate limiter."""
+"""Password hashing (PBKDF2-HMAC-SHA256), session token helpers, and bounded login rate limiters."""
 
 from __future__ import annotations
 
@@ -7,10 +7,15 @@ import hashlib
 import hmac
 import secrets
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from threading import Lock
 
-from backend.config import LOGIN_RATE_LIMIT_MAX, LOGIN_RATE_LIMIT_WINDOW_SEC
+from backend.config import (
+    LOGIN_RATE_LIMIT_IP_MAX,
+    LOGIN_RATE_LIMIT_MAX,
+    LOGIN_RATE_LIMIT_MAX_KEYS,
+    LOGIN_RATE_LIMIT_WINDOW_SEC,
+)
 
 PBKDF2_ITERATIONS = 260_000
 
@@ -48,37 +53,80 @@ def hash_session_token(raw_token: str) -> str:
 
 
 class SlidingWindowRateLimiter:
-    """In-memory sliding window rate limiter for login brute-force protection."""
+    """Bounded in-memory sliding window rate limiter with TTL key eviction (anti-OOM)."""
 
-    def __init__(self, max_attempts: int = LOGIN_RATE_LIMIT_MAX, window_seconds: int = LOGIN_RATE_LIMIT_WINDOW_SEC):
+    def __init__(
+        self,
+        max_attempts: int = LOGIN_RATE_LIMIT_MAX,
+        window_seconds: int = LOGIN_RATE_LIMIT_WINDOW_SEC,
+        max_keys: int = LOGIN_RATE_LIMIT_MAX_KEYS,
+    ):
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
-        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        self.max_keys = max(1, max_keys)
+        self._buckets: OrderedDict[str, deque[float]] = OrderedDict()
         self._lock = Lock()
+        self._ops = 0
 
-    def _prune(self, bucket: deque[float], now: float) -> None:
+    def _prune_bucket(self, bucket: deque[float], now: float) -> None:
         cutoff = now - self.window_seconds
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
 
+    def _evict_stale(self, now: float) -> None:
+        stale_keys: list[str] = []
+        for k, b in self._buckets.items():
+            self._prune_bucket(b, now)
+            if not b:
+                stale_keys.append(k)
+        for k in stale_keys:
+            self._buckets.pop(k, None)
+        while len(self._buckets) >= self.max_keys:
+            self._buckets.popitem(last=False)
+
     def is_limited(self, key: str) -> bool:
         now = time.monotonic()
         with self._lock:
-            bucket = self._buckets[key]
-            self._prune(bucket, now)
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                return False
+            self._prune_bucket(bucket, now)
+            if not bucket:
+                self._buckets.pop(key, None)
+                return False
             return len(bucket) >= self.max_attempts
 
     def record_failure(self, key: str) -> None:
         now = time.monotonic()
         with self._lock:
-            bucket = self._buckets[key]
-            self._prune(bucket, now)
+            self._ops += 1
+            if key in self._buckets:
+                bucket = self._buckets[key]
+                self._buckets.move_to_end(key)
+            else:
+                if len(self._buckets) >= self.max_keys or self._ops % 256 == 0:
+                    self._evict_stale(now)
+                bucket = deque()
+                self._buckets[key] = bucket
+            self._prune_bucket(bucket, now)
             bucket.append(now)
 
     def clear(self, key: str) -> None:
         with self._lock:
             self._buckets.pop(key, None)
 
+    def reset_all(self) -> None:
+        with self._lock:
+            self._buckets.clear()
 
-login_rate_limiter = SlidingWindowRateLimiter()
 
+login_rate_limiter = SlidingWindowRateLimiter(
+    max_attempts=LOGIN_RATE_LIMIT_MAX,
+    window_seconds=LOGIN_RATE_LIMIT_WINDOW_SEC,
+    max_keys=LOGIN_RATE_LIMIT_MAX_KEYS,
+)
+ip_login_rate_limiter = SlidingWindowRateLimiter(
+    max_attempts=LOGIN_RATE_LIMIT_IP_MAX,
+    window_seconds=LOGIN_RATE_LIMIT_WINDOW_SEC,
+    max_keys=LOGIN_RATE_LIMIT_MAX_KEYS,
+)

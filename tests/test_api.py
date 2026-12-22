@@ -12,7 +12,7 @@ from PIL import Image
 from backend import config
 from backend.database import init_db
 from backend.main import app
-from backend.security import login_rate_limiter
+from backend.security import SlidingWindowRateLimiter, ip_login_rate_limiter, login_rate_limiter
 
 
 def make_test_image(fmt: str = "JPEG", size: tuple[int, int] = (800, 600), color: tuple[int, int, int] = (43, 125, 233)) -> bytes:
@@ -30,7 +30,8 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(config, "DATA_DIR", data_dir)
     monkeypatch.setattr(config, "DB_PATH", db_path)
     monkeypatch.setattr(config, "UPLOAD_DIR", upload_dir)
-    login_rate_limiter._buckets.clear()
+    login_rate_limiter.reset_all()
+    ip_login_rate_limiter.reset_all()
     init_db(db_path)
     return {"data_dir": data_dir, "db_path": db_path, "upload_dir": upload_dir}
 
@@ -246,8 +247,9 @@ def test_login_rate_limiting_and_password_change(isolated_env):
         blocked = login_as(client, "admin", "wrong-password")
         assert blocked.status_code == 429
 
-        # Clear bucket and test password change
-        login_rate_limiter._buckets.clear()
+        # Clear buckets and test password change
+        login_rate_limiter.reset_all()
+        ip_login_rate_limiter.reset_all()
         assert login_as(client, config.DEFAULT_ADMIN_USERNAME, config.DEFAULT_ADMIN_PASSWORD).status_code == 200
         ch = client.put(
             "/api/auth/password",
@@ -590,6 +592,89 @@ def test_v1_2_multi_room_management_and_log_isolation(isolated_env):
 
         # 9. Empty Room C can be physically deleted by admin
         assert admin_client.delete(f"/api/rooms/{room_c['id']}").status_code == 200
+
+
+def test_v1_3_security_headers_docs_exposure_validation_csv_and_upload_caps(isolated_env, monkeypatch):
+    with TestClient(app) as client:
+        # 1. Security headers & Cache-Control on root and static assets
+        idx = client.get("/")
+        assert idx.status_code == 200
+        assert idx.headers.get("x-content-type-options") == "nosniff"
+        assert idx.headers.get("x-frame-options") == "DENY"
+        assert idx.headers.get("referrer-policy") == "same-origin"
+        assert "default-src 'self'" in (idx.headers.get("content-security-policy") or "")
+        assert "no-cache" in (idx.headers.get("cache-control") or "")
+
+        css = client.get("/hig/tokens/hig-tokens.css")
+        assert css.status_code == 200
+        assert "max-age=" in (css.headers.get("cache-control") or "")
+
+        # 2. Public OpenAPI docs and non-runtime HIG dev files return 404
+        for blocked_path in (
+            "/docs",
+            "/redoc",
+            "/openapi.json",
+            "/hig/tokens/tokens.json",
+            "/hig/tokens/hig-tailwind.preset.js",
+        ):
+            assert client.get(blocked_path).status_code == 404, blocked_path
+
+        # 3. Authenticated validation: reject invalid calendar dates & bad month header injection
+        assert login_as(client, config.DEFAULT_ADMIN_USERNAME, config.DEFAULT_ADMIN_PASSWORD).status_code == 200
+        assert client.post(
+            "/api/logs",
+            json={"inspection_date": "2026-02-31", "inspection_time": "09:00"},
+        ).status_code == 422
+        assert client.get("/api/logs/check-date", params={"date": "2026-02-30"}).status_code == 422
+        assert client.get(
+            "/api/logs/export.csv",
+            params={"month": '2026-12"; filename="evil.exe'},
+        ).status_code == 422
+        assert client.get("/api/logs/calendar", params={"month": "2026-13"}).status_code == 422
+
+        # 4. CSV formula injection neutralization (while preserving legitimate negative temps)
+        log = client.post(
+            "/api/logs",
+            json={
+                "inspection_date": "2026-12-22",
+                "inspection_time": "10:00",
+                "outdoor_temp": "-5.5℃",
+                "weather": "+SUM(1,1)",
+                "important_events": "=CMD|' /C calc'!A0",
+                "ac_status": "abnormal",
+                "ac_note": "@alert",
+            },
+        ).json()
+        client.post(f"/api/logs/{log['id']}/resolve", json={"status": "resolved", "note": "-cmd|exploit"})
+        csv_text = client.get("/api/logs/export.csv", params={"month": "2026-12"}).text
+        assert "'-cmd|exploit" in csv_text
+        assert "'=CMD|' /C calc'!A0" in csv_text
+        assert "'+SUM(1,1)" in csv_text
+        assert ",-5.5℃," in csv_text  # legitimate negative reading preserved
+
+        # 5. Oversized upload capped with 413 & pixel bomb rejected with 400
+        monkeypatch.setattr(config, "MAX_PHOTO_SIZE_BYTES", 2048)
+        big_resp = client.post(
+            f"/api/logs/{log['id']}/photos",
+            files=[("files", ("big.jpg", b"\xff\xd8" + b"0" * 4096, "image/jpeg"))],
+        )
+        assert big_resp.status_code == 413
+
+        monkeypatch.setattr(config, "MAX_PHOTO_SIZE_BYTES", 10 * 1024 * 1024)
+        monkeypatch.setattr(config, "MAX_IMAGE_PIXELS", 1000)
+        bomb_img = make_test_image("PNG", (100, 100))  # 10,000 pixels > 1,000 cap
+        bomb_resp = client.post(
+            f"/api/logs/{log['id']}/photos",
+            files=[("files", ("bomb.png", bomb_img, "image/png"))],
+        )
+        assert bomb_resp.status_code == 400
+
+    # 6. Bounded rate limiter key eviction prevents unbounded memory growth
+    rl = SlidingWindowRateLimiter(max_attempts=3, window_seconds=60, max_keys=5)
+    for i in range(20):
+        rl.record_failure(f"10.0.0.1:user{i}")
+    assert len(rl._buckets) <= 5
+
 
 
 

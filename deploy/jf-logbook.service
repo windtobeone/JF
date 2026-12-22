@@ -12,6 +12,12 @@ Environment=JF_DATA_DIR=/root/JF/data
 ExecStart=/root/JF/.venv/bin/uvicorn backend.main:app --app-dir /root/JF --host ${JF_HOST} --port ${JF_PORT}
 Restart=always
 RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
 StandardOutput=journal
 StandardError=journal
 

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -32,6 +33,7 @@ from backend.security import (
     generate_session_token,
     hash_password,
     hash_session_token,
+    ip_login_rate_limiter,
     login_rate_limiter,
     verify_password,
 )
@@ -55,7 +57,52 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title=config.APP_TITLE, version=config.APP_VERSION, lifespan=lifespan)
+app = FastAPI(
+    title=config.APP_TITLE,
+    version=config.APP_VERSION,
+    lifespan=lifespan,
+    docs_url="/docs" if config.ENABLE_DOCS else None,
+    redoc_url="/redoc" if config.ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if config.ENABLE_DOCS else None,
+)
+
+MONTH_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])$"
+DATE_PATTERN = r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$"
+CSP_POLICY = (
+    "default-src 'self'; "
+    "img-src 'self' blob: data:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
+    "object-src 'none'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'"
+)
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if not (config.ENABLE_DOCS and request.url.path in ("/docs", "/redoc")):
+        response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
+    if request.url.path.startswith(("/static/", "/hig/")):
+        response.headers.setdefault("Cache-Control", "public, max-age=3600, must-revalidate")
+    return response
+
+
+def ensure_valid_date_param(date_str: str | None) -> str | None:
+    if date_str is None:
+        return None
+    val = date_str.strip()
+    if not val:
+        return None
+    try:
+        datetime.strptime(val, "%Y-%m-%d")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="日期不是有效的日历日期") from exc
+    return val
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +260,7 @@ def login(payload: LoginRequest, request: Request, response: Response):
     client_ip = request.client.host if request.client else "unknown"
     rate_key = f"{client_ip}:{username.lower()}"
 
-    if login_rate_limiter.is_limited(rate_key):
+    if ip_login_rate_limiter.is_limited(client_ip) or login_rate_limiter.is_limited(rate_key):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="登录尝试过于频繁，请 5 分钟后再试",
@@ -223,6 +270,7 @@ def login(payload: LoginRequest, request: Request, response: Response):
         user = conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
         if not user or not verify_password(payload.password, user["password_hash"]):
             login_rate_limiter.record_failure(rate_key)
+            ip_login_rate_limiter.record_failure(client_ip)
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号或密码错误")
         if not user["is_active"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="该账号已被停用，请联系管理员")
@@ -550,10 +598,11 @@ def build_log_filter_sql(
 
 @app.get("/api/logs/check-date")
 def check_date_logs(
-    date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    date: str = Query(..., pattern=DATE_PATTERN),
     room_id: int | None = Query(default=None, ge=1),
     _current_user: sqlite3.Row = Depends(get_current_user),
 ):
+    date = ensure_valid_date_param(date) or date
     clauses = ["l.inspection_date = ?"]
     params: list[Any] = [date]
     if room_id is not None:
@@ -619,7 +668,7 @@ def get_latest_readings(
 
 @app.get("/api/logs/calendar")
 def get_calendar_summary(
-    month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
+    month: str = Query(..., pattern=MONTH_PATTERN),
     room_id: int | None = Query(default=None, ge=1),
     _current_user: sqlite3.Row = Depends(get_current_user),
 ):
@@ -666,7 +715,7 @@ def get_calendar_summary(
 
 @app.get("/api/logs/trends")
 def get_logs_trends(
-    month: str | None = Query(default=None),
+    month: str | None = Query(default=None, pattern=MONTH_PATTERN),
     room_id: int | None = Query(default=None, ge=1),
     _current_user: sqlite3.Row = Depends(get_current_user),
 ):
@@ -714,7 +763,7 @@ def get_logs_trends(
 
 @app.get("/api/logs/batch-print")
 def get_batch_print_logs(
-    month: str | None = Query(default=None),
+    month: str | None = Query(default=None, pattern=MONTH_PATTERN),
     room_id: int | None = Query(default=None, ge=1),
     status_filter: str = Query(
         default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
@@ -746,7 +795,7 @@ def get_batch_print_logs(
 
 @app.get("/api/logs/export.csv")
 def export_logs_csv(
-    month: str | None = Query(default=None),
+    month: str | None = Query(default=None, pattern=MONTH_PATTERN),
     room_id: int | None = Query(default=None, ge=1),
     status_filter: str = Query(
         default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
@@ -781,8 +830,8 @@ def export_logs_csv(
 
 @app.get("/api/logs")
 def list_logs(
-    month: str | None = Query(default=None),
-    date: str | None = Query(default=None),
+    month: str | None = Query(default=None, pattern=MONTH_PATTERN),
+    date: str | None = Query(default=None, pattern=DATE_PATTERN),
     room_id: int | None = Query(default=None, ge=1),
     status_filter: str = Query(
         default="all", alias="status", pattern=r"^(all|normal|abnormal|pending|resolved)$"
@@ -792,6 +841,7 @@ def list_logs(
     page_size: int = Query(default=20, ge=1, le=100),
     current_user: sqlite3.Row = Depends(get_current_user),
 ):
+    date = ensure_valid_date_param(date)
     where_sql, params = build_log_filter_sql(month, date, status_filter, q, room_id)
     today_str = datetime.now().strftime("%Y-%m-%d")
     offset = (page - 1) * page_size
@@ -1178,10 +1228,21 @@ async def upload_photos(
         inspection_date = log_row["inspection_date"]
 
     stored_items: list[dict[str, Any]] = []
+    max_mb = config.MAX_PHOTO_SIZE_BYTES // (1024 * 1024)
     try:
         for idx, upload in enumerate(files):
-            raw_bytes = await upload.read()
-            info = validate_and_store_image(raw_bytes, upload.filename or "photo.jpg", inspection_date)
+            raw_bytes = await upload.read(config.MAX_PHOTO_SIZE_BYTES + 1)
+            if len(raw_bytes) > config.MAX_PHOTO_SIZE_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                    detail=f"单张图片不能超过 {max_mb}MB",
+                )
+            info = await run_in_threadpool(
+                validate_and_store_image,
+                raw_bytes,
+                upload.filename or "photo.jpg",
+                inspection_date,
+            )
             caption = ""
             if captions and idx < len(captions):
                 caption = (captions[idx] or "").strip()[:200]
@@ -1194,36 +1255,51 @@ async def upload_photos(
 
     created_photos: list[dict[str, Any]] = []
     ts = now_iso()
-    with db_session() as conn:
-        max_order = conn.execute(
-            "SELECT COALESCE(MAX(sort_order), -1) FROM inspection_photos WHERE log_id = ?",
-            (log_id,),
-        ).fetchone()[0]
-        for offset, item in enumerate(stored_items, start=1):
-            cur = conn.execute(
-                """
-                INSERT INTO inspection_photos (
-                    log_id, file_path, thumb_path, original_name, mime_type,
-                    file_size, width, height, caption, sort_order, uploaded_by, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    log_id,
-                    item["file_path"],
-                    item["thumb_path"],
-                    item["original_name"],
-                    item["mime_type"],
-                    item["file_size"],
-                    item["width"],
-                    item["height"],
-                    item["caption"],
-                    max_order + offset,
-                    current_user["id"],
-                    ts,
-                ),
-            )
-            row = conn.execute("SELECT * FROM inspection_photos WHERE id = ?", (cur.lastrowid,)).fetchone()
-            created_photos.append(format_photo_out(row))
+    try:
+        with db_session() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            still_exists = conn.execute("SELECT id FROM inspection_logs WHERE id = ?", (log_id,)).fetchone()
+            if not still_exists:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="巡检日志不存在")
+            cur_count = conn.execute("SELECT COUNT(*) FROM inspection_photos WHERE log_id = ?", (log_id,)).fetchone()[0]
+            if cur_count + len(stored_items) > config.MAX_PHOTOS_PER_LOG:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"单篇日志最多保存 {config.MAX_PHOTOS_PER_LOG} 张照片（当前已有 {cur_count} 张）",
+                )
+            max_order = conn.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM inspection_photos WHERE log_id = ?",
+                (log_id,),
+            ).fetchone()[0]
+            for offset, item in enumerate(stored_items, start=1):
+                cur = conn.execute(
+                    """
+                    INSERT INTO inspection_photos (
+                        log_id, file_path, thumb_path, original_name, mime_type,
+                        file_size, width, height, caption, sort_order, uploaded_by, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        log_id,
+                        item["file_path"],
+                        item["thumb_path"],
+                        item["original_name"],
+                        item["mime_type"],
+                        item["file_size"],
+                        item["width"],
+                        item["height"],
+                        item["caption"],
+                        max_order + offset,
+                        current_user["id"],
+                        ts,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM inspection_photos WHERE id = ?", (cur.lastrowid,)).fetchone()
+                created_photos.append(format_photo_out(row))
+    except Exception:
+        for item in stored_items:
+            delete_stored_files(item["file_path"], item["thumb_path"])
+        raise
 
     return {"photos": created_photos}
 
@@ -1308,11 +1384,20 @@ def get_photo_thumb(photo_id: int, _current_user: sqlite3.Row = Depends(get_curr
 
 
 # ---------------------------------------------------------------------------
-# Static Frontend & HIG Assets
+# Static Frontend & Runtime-Only HIG Assets
 # ---------------------------------------------------------------------------
 
-if config.HIG_DIR.exists():
-    app.mount("/hig", StaticFiles(directory=str(config.HIG_DIR)), name="hig")
+if (config.HIG_DIR / "styles").exists():
+    app.mount("/hig/styles", StaticFiles(directory=str(config.HIG_DIR / "styles")), name="hig_styles")
+
+
+@app.get("/hig/tokens/hig-tokens.css")
+def serve_hig_tokens_css():
+    tokens_css = config.HIG_DIR / "tokens" / "hig-tokens.css"
+    if not tokens_css.exists():
+        return JSONResponse({"detail": "HIG tokens not found"}, status_code=404)
+    return FileResponse(tokens_css, media_type="text/css; charset=utf-8")
+
 
 if config.FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(config.FRONTEND_DIR)), name="static")
@@ -1323,5 +1408,8 @@ def serve_index():
     index_path = config.FRONTEND_DIR / "index.html"
     if not index_path.exists():
         return JSONResponse({"detail": "Frontend not built"}, status_code=404)
-    return FileResponse(index_path)
+    return FileResponse(
+        index_path,
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+    )
 

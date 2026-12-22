@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -205,6 +206,10 @@ class LogPayload(BaseModel):
         v = v.strip()
         if not DATE_RE.match(v):
             raise ValueError("巡检日期格式需为 YYYY-MM-DD")
+        try:
+            datetime.strptime(v, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError("巡检日期不是有效的日历日期") from exc
         return v
 
     @field_validator("inspection_time")

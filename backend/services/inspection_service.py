@@ -10,6 +10,23 @@ from datetime import datetime
 from typing import Any, Mapping
 
 FLOAT_RE = re.compile(r"[-+]?\d+(?:\.\d+)?")
+SAFE_NEGATIVE_READING_RE = re.compile(r"^-\d+(?:\.\d+)?(?:\s*(?:℃|°C|°|%|V|A|kWh)?)?$")
+CSV_FORMULA_PREFIXES = ("=", "+", "@", "\t", "\r")
+
+
+def sanitize_csv_cell(value: Any) -> Any:
+    """Neutralize spreadsheet formula injection while preserving legitimate negative readings."""
+    if not isinstance(value, str) or not value:
+        return value
+    stripped_lead = value.lstrip(" ")
+    if not stripped_lead:
+        return value
+    first = stripped_lead[0]
+    if first in CSV_FORMULA_PREFIXES:
+        return f"'{value}"
+    if first == "-" and not SAFE_NEGATIVE_READING_RE.match(stripped_lead):
+        return f"'{value}"
+    return value
 
 RESOLUTION_LABELS = {
     "none": "无异常",
@@ -184,47 +201,46 @@ def generate_logs_csv(rows: list[sqlite3.Row]) -> str:
 
     for r in rows:
         _, abnormal_items = evaluate_abnormals(r)
-        writer.writerow(
-            [
-                r["id"],
-                r["room_name"],
-                r["inspection_date"],
-                r["weekday"],
-                r["inspection_time"],
-                r["shift_label"],
-                r["duty_officer"],
-                r["author_username"],
-                r["weather"],
-                r["outdoor_temp"],
-                r["env_temp"],
-                r["env_humidity"],
-                VALUE_LABELS.get(r["env_clean"], r["env_clean"]),
-                VALUE_LABELS.get(r["env_alarm"], r["env_alarm"]),
-                r["power_voltage"],
-                r["power_current"],
-                r["power_meter"],
-                VALUE_LABELS.get(r["ac_status"], r["ac_status"]),
-                VALUE_LABELS.get(r["ups_status"], r["ups_status"]),
-                VALUE_LABELS.get(r["fire_status"], r["fire_status"]),
-                VALUE_LABELS.get(r["pdu_status"], r["pdu_status"]),
-                VALUE_LABELS.get(r["monitor_status"], r["monitor_status"]),
-                VALUE_LABELS.get(r["server_status"], r["server_status"]),
-                VALUE_LABELS.get(r["server_clean"], r["server_clean"]),
-                VALUE_LABELS.get(r["server_alarm"], r["server_alarm"]),
-                VALUE_LABELS.get(r["storage_status"], r["storage_status"]),
-                VALUE_LABELS.get(r["storage_clean"], r["storage_clean"]),
-                VALUE_LABELS.get(r["storage_alarm"], r["storage_alarm"]),
-                VALUE_LABELS.get(r["network_status"], r["network_status"]),
-                VALUE_LABELS.get(r["network_clean"], r["network_clean"]),
-                VALUE_LABELS.get(r["network_alarm"], r["network_alarm"]),
-                r["abnormal_count"],
-                "、".join(abnormal_items),
-                RESOLUTION_LABELS.get(r["resolution_status"], r["resolution_status"]),
-                (r["resolution_note"] or "").replace("\r\n", " ").replace("\n", " "),
-                r["photo_count"],
-                r["important_events"].replace("\r\n", " ").replace("\n", " "),
-                r["created_at"],
-            ]
-        )
+        raw_row = [
+            r["id"],
+            r["room_name"],
+            r["inspection_date"],
+            r["weekday"],
+            r["inspection_time"],
+            r["shift_label"],
+            r["duty_officer"],
+            r["author_username"],
+            r["weather"],
+            r["outdoor_temp"],
+            r["env_temp"],
+            r["env_humidity"],
+            VALUE_LABELS.get(r["env_clean"], r["env_clean"]),
+            VALUE_LABELS.get(r["env_alarm"], r["env_alarm"]),
+            r["power_voltage"],
+            r["power_current"],
+            r["power_meter"],
+            VALUE_LABELS.get(r["ac_status"], r["ac_status"]),
+            VALUE_LABELS.get(r["ups_status"], r["ups_status"]),
+            VALUE_LABELS.get(r["fire_status"], r["fire_status"]),
+            VALUE_LABELS.get(r["pdu_status"], r["pdu_status"]),
+            VALUE_LABELS.get(r["monitor_status"], r["monitor_status"]),
+            VALUE_LABELS.get(r["server_status"], r["server_status"]),
+            VALUE_LABELS.get(r["server_clean"], r["server_clean"]),
+            VALUE_LABELS.get(r["server_alarm"], r["server_alarm"]),
+            VALUE_LABELS.get(r["storage_status"], r["storage_status"]),
+            VALUE_LABELS.get(r["storage_clean"], r["storage_clean"]),
+            VALUE_LABELS.get(r["storage_alarm"], r["storage_alarm"]),
+            VALUE_LABELS.get(r["network_status"], r["network_status"]),
+            VALUE_LABELS.get(r["network_clean"], r["network_clean"]),
+            VALUE_LABELS.get(r["network_alarm"], r["network_alarm"]),
+            r["abnormal_count"],
+            "、".join(abnormal_items),
+            RESOLUTION_LABELS.get(r["resolution_status"], r["resolution_status"]),
+            (r["resolution_note"] or "").replace("\r\n", " ").replace("\n", " "),
+            r["photo_count"],
+            r["important_events"].replace("\r\n", " ").replace("\n", " "),
+            r["created_at"],
+        ]
+        writer.writerow([sanitize_csv_cell(cell) for cell in raw_row])
     return buf.getvalue()
 

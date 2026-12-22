@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -162,9 +163,16 @@ def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(target), timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA synchronous = NORMAL;")
     return conn
+
+
+def _tighten_permissions(path: Path, mode: int) -> None:
+    try:
+        if path.exists():
+            os.chmod(path, mode)
+    except OSError:
+        pass
 
 
 @contextmanager
@@ -239,9 +247,14 @@ def _migrate_v1_2_rooms(conn: sqlite3.Connection) -> None:
 
 
 def init_db(db_path: Path | None = None) -> None:
+    target = db_path or config.DB_PATH
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    with db_session(db_path) as conn:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _tighten_permissions(config.DATA_DIR, 0o700)
+    _tighten_permissions(config.UPLOAD_DIR, 0o700)
+    with db_session(target) as conn:
+        conn.execute("PRAGMA journal_mode = WAL;")
         conn.executescript(SCHEMA_SQL)
         _migrate_v1_1_resolution_columns(conn)
         _migrate_v1_2_rooms(conn)
@@ -263,4 +276,7 @@ def init_db(db_path: Path | None = None) -> None:
                     ts,
                 ),
             )
+    _tighten_permissions(target, 0o600)
+    for suffix in ("-wal", "-shm"):
+        _tighten_permissions(Path(f"{target}{suffix}"), 0o600)
 

@@ -12,6 +12,8 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from backend import config
 
+Image.MAX_IMAGE_PIXELS = config.MAX_IMAGE_PIXELS
+
 FORMAT_EXT_MIME = {
     "JPEG": (".jpg", "image/jpeg"),
     "PNG": (".png", "image/png"),
@@ -30,12 +32,18 @@ def validate_and_store_image(
     if len(raw_bytes) > config.MAX_PHOTO_SIZE_BYTES:
         max_mb = config.MAX_PHOTO_SIZE_BYTES // (1024 * 1024)
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail=f"单张图片不能超过 {max_mb}MB",
         )
 
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:
+            w_raw, h_raw = img.size
+            if w_raw <= 0 or h_raw <= 0 or (w_raw * h_raw) > config.MAX_IMAGE_PIXELS:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="图片像素尺寸过大，请压缩后再上传",
+                )
             img.load()
             fmt = (img.format or "").upper()
             if fmt not in config.ALLOWED_IMAGE_FORMATS:
@@ -103,6 +111,11 @@ def validate_and_store_image(
             }
     except HTTPException:
         raise
+    except Image.DecompressionBombError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="图片像素尺寸超出安全上限，已拒绝处理",
+        )
     except (UnidentifiedImageError, OSError, ValueError):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
