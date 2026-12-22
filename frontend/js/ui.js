@@ -386,6 +386,7 @@ export function resetSessionState() {
   if ($("filterStatus")) $("filterStatus").value = "all";
   if ($("filterSearch")) $("filterSearch").value = "";
   if ($("missedDayBanner")) $("missedDayBanner").hidden = true;
+  if ($("pendingAlertBanner")) $("pendingAlertBanner").hidden = true;
   if ($("activeDateChip")) $("activeDateChip").hidden = true;
 
   [

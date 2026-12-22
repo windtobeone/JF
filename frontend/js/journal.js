@@ -1,5 +1,5 @@
 /**
- * Journal timeline view, HIG fixed-layout table view, KPI summary, and Option A pagination.
+ * Journal timeline view, HIG fixed-layout table view, pending abnormal alert, and Option A pagination.
  */
 
 import { apiFetch } from "./api.js";
@@ -63,7 +63,7 @@ export async function loadLogs() {
     const data = await apiFetch(`/api/logs?${qs.toString()}`);
     if (seq !== reqSeq.logs) return;
     state.logsData = data;
-    renderSummaryKpis(data.summary);
+    renderPendingAlert(data.summary);
     renderLogsCurrentMode();
     renderPagination();
   } catch (err) {
@@ -71,11 +71,17 @@ export async function loadLogs() {
   }
 }
 
-function renderSummaryKpis(summary) {
-  $("kpiTotal").textContent = String(summary?.total_count ?? 0);
-  $("kpiAbnormal").textContent = String(summary?.pending_count ?? 0);
-  $("kpiPhotos").textContent = String(summary?.photo_count ?? 0);
-  $("kpiToday").textContent = String(summary?.today_count ?? 0);
+function renderPendingAlert(summary) {
+  const banner = $("pendingAlertBanner");
+  if (!banner) return;
+  const pending = Number(summary?.pending_count ?? 0);
+  if (pending <= 0) {
+    banner.hidden = true;
+    return;
+  }
+  $("pendingAlertText").textContent = `当前筛选范围内有 ${pending} 条待闭环异常记录，请及时跟进处理。`;
+  $("filterPendingNowBtn").hidden = state.filters.status === "pending";
+  banner.hidden = false;
 }
 
 function renderStatusBadge(item) {

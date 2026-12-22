@@ -292,6 +292,12 @@ function wireJournalFilterEvents() {
     renderCalendarGrid();
     loadLogs();
   });
+  $("filterPendingNowBtn").addEventListener("click", () => {
+    state.filters.status = "pending";
+    state.filters.page = 1;
+    $("filterStatus").value = "pending";
+    loadLogs();
+  });
 
   $("viewModeTabs").querySelectorAll("button[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {

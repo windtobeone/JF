@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/hig/tokens/hig-tokens.css?v=1.3.0" />
   <link rel="stylesheet" href="/hig/styles/hig-base.css?v=1.3.0" />
   <link rel="stylesheet" href="/hig/styles/hig-components.css?v=1.3.0" />
-  <link rel="stylesheet" href="/static/app.css?v=1.3.2" />
+  <link rel="stylesheet" href="/static/app.css?v=1.3.3" />
 </head>
 <body>
   <!-- Single-Slot Toast Region (In-place replacement, max 1 visible) -->
@@ -170,23 +170,11 @@
             </div>
           </div>
 
-          <!-- KPI Strip -->
-          <div class="jf-kpi-grid" aria-label="巡检概览指标">
-            <div class="hig-card jf-kpi-card">
-              <span class="hig-caption">当前筛选记录</span>
-              <span class="jf-kpi-value hig-tabular-nums" id="kpiTotal">0</span>
-            </div>
-            <div class="hig-card jf-kpi-card">
-              <span class="hig-caption">待闭环异常</span>
-              <span class="jf-kpi-value hig-tabular-nums" data-tone="destructive" id="kpiAbnormal">0</span>
-            </div>
-            <div class="hig-card jf-kpi-card">
-              <span class="hig-caption">现场照片数</span>
-              <span class="jf-kpi-value hig-tabular-nums" data-tone="accent" id="kpiPhotos">0</span>
-            </div>
-            <div class="hig-card jf-kpi-card">
-              <span class="hig-caption">今日已打卡</span>
-              <span class="jf-kpi-value hig-tabular-nums" data-tone="success" id="kpiToday">0</span>
+          <!-- Conditional Pending Abnormal Alert (hidden when 0 pending) -->
+          <div class="hig-banner jf-sticky-banner" data-variant="destructive" id="pendingAlertBanner" hidden>
+            <div id="pendingAlertText"></div>
+            <div class="hig-actions">
+              <button type="button" class="hig-btn" data-variant="secondary" data-size="sm" id="filterPendingNowBtn">查看待闭环</button>
             </div>
           </div>
 
@@ -854,7 +842,7 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/main.js?v=1.3.2"></script>
+  <script type="module" src="/static/js/main.js?v=1.3.3"></script>
 </body>
 </html>
 
