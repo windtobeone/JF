@@ -646,9 +646,10 @@
 }
 
 .jf-check-state {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: 78px 1fr;
   align-items: center;
-  gap: var(--hig-space-3);
+  gap: var(--hig-space-2);
 }
 
 .jf-check-opt {

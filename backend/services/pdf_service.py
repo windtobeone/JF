@@ -109,6 +109,66 @@ class _AccentBar(Flowable):
         self.canv.restoreState()
 
 
+class _CheckOptionPair(Flowable):
+    """Two vertically-aligned vector checkbox options (fixed left/right column offsets)."""
+
+    COL2_OFFSET = 22 * mm
+    BOX_SIZE = 8.6
+    FONT_SIZE = 9.2
+
+    def __init__(self, ok_text: str, bad_text: str, is_ok: bool):
+        super().__init__()
+        self.ok_text = ok_text
+        self.bad_text = bad_text
+        self.is_ok = is_ok
+        self.width = 48 * mm
+        self.height = 12.5
+
+    def _draw_option(self, x: float, label: str, checked: bool, is_bad: bool) -> None:
+        c = self.canv
+        box = self.BOX_SIZE
+        by = (self.height - box) / 2.0
+
+        if checked and is_bad:
+            border_col, fill_col, check_col, text_col = COLOR_BAD_TEXT, COLOR_BAD_BG, COLOR_BAD_TEXT, COLOR_BAD_TEXT
+            stroke_w = 0.95
+        elif checked:
+            border_col, fill_col, check_col, text_col = COLOR_OK_TEXT, COLOR_OK_BG, COLOR_OK_TEXT, COLOR_TEXT
+            stroke_w = 0.95
+        else:
+            border_col, fill_col, check_col, text_col = colors.HexColor("#B0B7C3"), None, None, colors.HexColor("#9CA3AF")
+            stroke_w = 0.75
+
+        c.saveState()
+        c.setStrokeColor(border_col)
+        c.setLineWidth(stroke_w)
+        if fill_col is not None:
+            c.setFillColor(fill_col)
+            c.roundRect(x, by, box, box, 1.4, stroke=1, fill=1)
+        else:
+            c.roundRect(x, by, box, box, 1.4, stroke=1, fill=0)
+
+        if checked and check_col is not None:
+            c.setStrokeColor(check_col)
+            c.setLineWidth(1.25)
+            c.setLineCap(1)
+            c.setLineJoin(1)
+            p = c.beginPath()
+            p.moveTo(x + box * 0.22, by + box * 0.48)
+            p.lineTo(x + box * 0.43, by + box * 0.25)
+            p.lineTo(x + box * 0.80, by + box * 0.74)
+            c.drawPath(p, stroke=1, fill=0)
+
+        c.setFont(FONT_NAME, self.FONT_SIZE)
+        c.setFillColor(text_col)
+        c.drawString(x + box + 4.2, by + 1.1, label)
+        c.restoreState()
+
+    def draw(self):
+        self._draw_option(0, self.ok_text, checked=self.is_ok, is_bad=False)
+        self._draw_option(self.COL2_OFFSET, self.bad_text, checked=not self.is_ok, is_bad=True)
+
+
 def _build_styles(font_name: str) -> dict[str, ParagraphStyle]:
     def ps(name: str, size: float, leading: float, align: int = TA_LEFT, color: colors.Color = COLOR_TEXT, **kw):
         return ParagraphStyle(name, fontName=font_name, fontSize=size, leading=leading, alignment=align, textColor=color, **kw)
@@ -169,15 +229,6 @@ def _build_header_and_meta(d: dict[str, Any], styles: dict[str, ParagraphStyle])
         meta_tbl,
         Spacer(1, 3.8 * mm),
     ]
-
-
-def _check_markup(val: str, ok_val: str, ok_text: str, bad_text: str) -> tuple[str, bool]:
-    is_ok = val == ok_val
-    if is_ok:
-        html = f'<font color="#16803C">✓ {_esc(ok_text)}</font>&nbsp;&nbsp;&nbsp;&nbsp;<font color="#9CA3AF">○ {_esc(bad_text)}</font>'
-    else:
-        html = f'<font color="#9CA3AF">○ {_esc(ok_text)}</font>&nbsp;&nbsp;&nbsp;&nbsp;<font color="#D92D20">● {_esc(bad_text)}</font>'
-    return html, not is_ok
 
 
 def _build_resolution_flowable(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> Table | None:
@@ -257,14 +308,14 @@ def _build_paper_table(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> 
 
     def append_check(group_label: str, spec: tuple[str, str, str, str, str, str]):
         item_label, val, ok_val, ok_t, bad_t, note = spec
-        markup, is_bad = _check_markup(val, ok_val, ok_t, bad_t)
-        if is_bad:
+        is_ok = val == ok_val
+        if not is_ok:
             bad_rows.append(len(rows))
         rows.append(
             [
                 Paragraph(group_label, g) if group_label else "",
                 Paragraph(_esc(item_label), c),
-                Paragraph(markup, c),
+                _CheckOptionPair(ok_t, bad_t, is_ok=is_ok),
                 Paragraph(_esc(note or ""), c),
             ]
         )
