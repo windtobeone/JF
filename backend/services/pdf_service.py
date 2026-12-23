@@ -11,7 +11,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from PIL import Image as PILImage
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
@@ -64,9 +64,12 @@ def ensure_cjk_font() -> str:
     return FONT_NAME
 
 
+def _clean_text(val: Any) -> str:
+    return str(val if val is not None else "").replace("℃", "°C").replace("℉", "°F")
+
+
 def _esc(val: Any) -> str:
-    text = str(val if val is not None else "").replace("℃", "°C").replace("℉", "°F")
-    return xml_escape(text)
+    return xml_escape(_clean_text(val))
 
 
 def _format_date_zh(date_str: str) -> str:
@@ -140,6 +143,39 @@ class _CheckOptionPair(Flowable):
         self._draw_option(self.COL2_OFFSET, self.bad_text, checked=not self.is_ok, is_bad=True)
 
 
+class _CenteredMetaRow(Flowable):
+    """Single centered horizontal metadata bar with uniform inter-item spacing."""
+
+    FONT_SIZE = 9.4
+    DEFAULT_GAP = 9 * mm
+    MIN_GAP = 3.5 * mm
+
+    def __init__(self, items: list[str], width: float = CONTENT_WIDTH):
+        super().__init__()
+        self.items = [_clean_text(s) for s in items]
+        self.width = width
+        self.height = 13.5
+
+    def draw(self):
+        c = self.canv
+        c.saveState()
+        c.setFont(FONT_NAME, self.FONT_SIZE)
+        c.setFillColor(COLOR_INK)
+        widths = [pdfmetrics.stringWidth(text, FONT_NAME, self.FONT_SIZE) for text in self.items]
+        n = len(self.items)
+        text_total = sum(widths)
+        if n > 1:
+            gap = min(self.DEFAULT_GAP, max(self.MIN_GAP, (self.width - text_total) / (n - 1)))
+        else:
+            gap = 0.0
+        group_w = text_total + gap * max(0, n - 1)
+        x = max(0.0, (self.width - group_w) / 2.0)
+        for text, w in zip(self.items, widths):
+            c.drawString(x, 2.5, text)
+            x += w + gap
+        c.restoreState()
+
+
 class _SignLine(Flowable):
     """Right-aligned paper sign-off line: '值班人员：___系统管理员___'."""
 
@@ -175,9 +211,6 @@ def _build_styles(font_name: str) -> dict[str, ParagraphStyle]:
 
     return {
         "title": ps("PaperTitle", 19, 25, TA_CENTER, COLOR_INK),
-        "meta_left": ps("PaperMetaL", 9.4, 13, TA_LEFT, COLOR_INK),
-        "meta_center": ps("PaperMetaC", 9.4, 13, TA_CENTER, COLOR_INK),
-        "meta_right": ps("PaperMetaR", 9.4, 13, TA_RIGHT, COLOR_INK),
         "th": ps("PaperTh", 9.5, 13, TA_CENTER, COLOR_INK),
         "group": ps("PaperGroup", 9.2, 13, TA_CENTER, COLOR_INK),
         "sub": ps("PaperSub", 9.2, 12.8, TA_CENTER, COLOR_INK, wordWrap="CJK"),
@@ -189,36 +222,17 @@ def _build_styles(font_name: str) -> dict[str, ParagraphStyle]:
 
 
 def _build_header_and_meta(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> list[Any]:
-    room_str = d.get("room_name") or ""
-    date_str = _format_date_zh(d.get("inspection_date", ""))
-    wk_str = d.get("weekday") or ""
-    weather_str = d.get("weather") or ""
-    temp_str = d.get("outdoor_temp") or ""
-
-    meta_row = [
-        Paragraph(f"机房：{_esc(room_str)}", styles["meta_left"]),
-        Paragraph(_esc(date_str), styles["meta_center"]),
-        Paragraph(_esc(wk_str), styles["meta_center"]),
-        Paragraph(f"天气：{_esc(weather_str)}", styles["meta_center"]),
-        Paragraph(f"温度：{_esc(temp_str)}", styles["meta_right"]),
+    meta_items = [
+        f"机房：{d.get('room_name') or ''}",
+        _format_date_zh(d.get("inspection_date", "")),
+        d.get("weekday") or "",
+        f"天气：{d.get('weather') or ''}",
+        f"温度：{d.get('outdoor_temp') or ''}",
     ]
-    meta_tbl = Table([meta_row], colWidths=[42 * mm, 48 * mm, 24 * mm, 36 * mm, 32 * mm])
-    meta_tbl.setStyle(
-        TableStyle(
-            [
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 1),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 1),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-            ]
-        )
-    )
-
     return [
         Paragraph("机  房  日  志", styles["title"]),
         Spacer(1, 3.5 * mm),
-        meta_tbl,
+        _CenteredMetaRow(meta_items),
         Spacer(1, 2.5 * mm),
     ]
 

@@ -552,8 +552,8 @@ a,
   width: 100%;
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
-  gap: var(--hig-space-2) var(--hig-space-4);
+  justify-content: center;
+  gap: var(--hig-space-2) var(--hig-space-6);
   font-size: var(--hig-text-body-size);
   color: var(--hig-text-secondary);
 }
@@ -1586,6 +1586,8 @@ a,
 
   .jf-paper-meta {
     flex-wrap: nowrap !important;
+    justify-content: center !important;
+    gap: 9mm !important;
     font-size: 9.4pt !important;
     color: var(--hig-text-primary) !important;
   }
