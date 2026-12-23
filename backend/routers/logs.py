@@ -336,9 +336,10 @@ def _load_pdf_entry(
     return detail, resolved_photos
 
 
-def _pdf_attachment_headers(ascii_name: str, utf8_name: str) -> dict[str, str]:
+def _pdf_response_headers(ascii_name: str, utf8_name: str, inline: bool = False) -> dict[str, str]:
+    disposition = "inline" if inline else "attachment"
     return {
-        "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(utf8_name)}",
+        "Content-Disposition": f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(utf8_name)}",
         "Cache-Control": "private, no-store",
     }
 
@@ -370,6 +371,7 @@ async def export_batch_logs_pdf(
     ),
     q: str | None = Query(default=None),
     order: str = Query(default="asc", pattern=r"^(asc|desc)$"),
+    inline: bool = Query(default=False),
     current_user: sqlite3.Row = Depends(get_current_user),
 ):
     with db_session() as conn:
@@ -383,9 +385,10 @@ async def export_batch_logs_pdf(
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers=_pdf_attachment_headers(
+        headers=_pdf_response_headers(
             f"jf_inspection_logs_{suffix}.pdf",
             f"机房日志批量台账_{suffix}.pdf",
+            inline=inline,
         ),
     )
 
@@ -617,7 +620,11 @@ def create_log(payload: LogPayload, current_user: sqlite3.Row = Depends(get_curr
 
 
 @router.get("/{log_id}/export.pdf")
-async def export_single_log_pdf(log_id: int, current_user: sqlite3.Row = Depends(get_current_user)):
+async def export_single_log_pdf(
+    log_id: int,
+    inline: bool = Query(default=False),
+    current_user: sqlite3.Row = Depends(get_current_user),
+):
     with db_session() as conn:
         entry = _load_pdf_entry(conn, log_id, current_user)
     detail = entry[0]
@@ -626,9 +633,10 @@ async def export_single_log_pdf(log_id: int, current_user: sqlite3.Row = Depends
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers=_pdf_attachment_headers(
+        headers=_pdf_response_headers(
             f"jf_log_{log_id}_{date_part}.pdf",
             f"机房日志_{date_part}_#{log_id}.pdf",
+            inline=inline,
         ),
     )
 

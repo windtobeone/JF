@@ -383,7 +383,10 @@ function wireJournalFilterEvents() {
     showToast("正在生成批量 A4 PDF，请留意浏览器下载...", "info");
     window.location.href = `/api/logs/batch-export.pdf?${qs.toString()}`;
   });
-  $("triggerBatchPrintBtn").addEventListener("click", () => window.print());
+  $("triggerBatchPrintBtn").addEventListener("click", () => {
+    document.body.dataset.printMode = "batch";
+    window.print();
+  });
   $("batchPrintBackBtn").addEventListener("click", () => navigateTo("#journal"));
   $("exportCsvBtn").addEventListener("click", () => {
     const qs = new URLSearchParams();

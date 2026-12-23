@@ -775,6 +775,13 @@ def test_v1_3_pdf_single_and_batch_exports(isolated_env):
         assert single_resp.content.startswith(b"%PDF-")
         assert len(single_resp.content) > 15_000  # includes subsetted CJK font + images
 
+        # 1b. Inline mode for Scheme A direct browser PDF printing
+        inline_resp = client.get(f"/api/logs/{log2['id']}/export.pdf", params={"inline": "1"})
+        assert inline_resp.status_code == 200
+        assert inline_resp.headers["content-type"] == "application/pdf"
+        assert "inline;" in inline_resp.headers["content-disposition"]
+        assert inline_resp.content.startswith(b"%PDF-")
+
         # 2. Batch PDF across both logs
         batch_resp = client.get("/api/logs/batch-export.pdf", params={"month": "2026-12", "order": "asc"})
         assert batch_resp.status_code == 200
@@ -782,6 +789,11 @@ def test_v1_3_pdf_single_and_batch_exports(isolated_env):
         assert "jf_inspection_logs_2026-12.pdf" in batch_resp.headers["content-disposition"]
         assert batch_resp.content.startswith(b"%PDF-")
         assert len(batch_resp.content) > len(single_resp.content)
+
+        # 2b. Batch inline mode
+        batch_inline = client.get("/api/logs/batch-export.pdf", params={"month": "2026-12", "order": "asc", "inline": "1"})
+        assert batch_inline.status_code == 200
+        assert "inline;" in batch_inline.headers["content-disposition"]
 
 
 def test_inspector_same_day_edit_delete_lock_and_admin_override(isolated_env):

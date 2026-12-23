@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import re
 from pathlib import Path
 from threading import Lock
@@ -32,24 +33,28 @@ from reportlab.platypus import (
 
 from backend import config
 
-FONT_NAME = "WQYMicroHei"
+FONT_NAME = "NotoSansSC"
 _FONT_LOCK = Lock()
 _FONT_REGISTERED = False
 
-COLOR_INK = colors.HexColor("#1D1D1F")
-COLOR_GRID = colors.HexColor("#374151")
-COLOR_MUTED = colors.HexColor("#6E6E73")
-COLOR_UNCHECKED_BOX = colors.HexColor("#4B5563")
+COLOR_INK = colors.HexColor("#000000")
+COLOR_OUTER = COLOR_INK
+COLOR_GRID = COLOR_INK
+COLOR_MUTED = colors.HexColor("#4B5563")
+COLOR_UNCHECKED_BOX = COLOR_INK
 COLOR_BAD_BG = colors.HexColor("#FEF2F2")
 COLOR_BAD_TEXT = colors.HexColor("#D92D20")
 COLOR_PHOTO_BG = colors.HexColor("#F8FAFC")
-COLOR_PHOTO_BORDER = colors.HexColor("#CBD5E1")
+COLOR_PHOTO_BORDER = colors.HexColor("#9CA3AF")
 
-CONTENT_WIDTH = 182 * mm
+MARGIN_X = 14 * mm
+MARGIN_TOP = 10.4 * mm
+MARGIN_BOTTOM = 12 * mm
+CONTENT_WIDTH = A4[0] - 2 * MARGIN_X  # 182 mm
 
 
 def ensure_cjk_font() -> str:
-    """Register bundled WenQuanYi Micro Hei once for thread-safe UTF-8 Chinese subsetting."""
+    """Register bundled Noto Sans SC Regular once for thread-safe UTF-8 Chinese subsetting."""
     global _FONT_REGISTERED
     if _FONT_REGISTERED:
         return FONT_NAME
@@ -59,13 +64,13 @@ def ensure_cjk_font() -> str:
         font_path = config.PDF_FONT_PATH
         if not font_path.exists():
             raise FileNotFoundError(f"Bundled CJK font not found: {font_path}")
-        pdfmetrics.registerFont(TTFont(FONT_NAME, str(font_path), subfontIndex=0))
+        pdfmetrics.registerFont(TTFont(FONT_NAME, str(font_path)))
         _FONT_REGISTERED = True
     return FONT_NAME
 
 
 def _clean_text(val: Any) -> str:
-    return str(val if val is not None else "").replace("℃", "°C").replace("℉", "°F")
+    return str(val if val is not None else "")
 
 
 def _esc(val: Any) -> str:
@@ -91,7 +96,7 @@ class _CheckOptionPair(Flowable):
     """Two ruler-aligned vector checkbox options (Option B: normal left, abnormal right)."""
 
     COL2_OFFSET = 22 * mm
-    BOX_SIZE = 8.4
+    BOX_SIZE = 7.6
     FONT_SIZE = 9.2
 
     def __init__(self, ok_text: str, bad_text: str, is_ok: bool):
@@ -99,8 +104,8 @@ class _CheckOptionPair(Flowable):
         self.ok_text = ok_text
         self.bad_text = bad_text
         self.is_ok = is_ok
-        self.width = 48 * mm
-        self.height = 12.2
+        self.width = 46 * mm
+        self.height = 12.4
 
     def _draw_option(self, x: float, label: str, checked: bool, is_bad: bool) -> None:
         c = self.canv
@@ -109,13 +114,13 @@ class _CheckOptionPair(Flowable):
 
         if checked and is_bad:
             border_col, check_col, text_col = COLOR_BAD_TEXT, COLOR_BAD_TEXT, COLOR_BAD_TEXT
-            stroke_w = 0.95
+            stroke_w = 0.8
         elif checked:
             border_col, check_col, text_col = COLOR_INK, COLOR_INK, COLOR_INK
-            stroke_w = 0.9
+            stroke_w = 0.75
         else:
-            border_col, check_col, text_col = COLOR_UNCHECKED_BOX, None, COLOR_MUTED
-            stroke_w = 0.65
+            border_col, check_col, text_col = COLOR_UNCHECKED_BOX, None, COLOR_INK
+            stroke_w = 0.7
 
         c.saveState()
         c.setStrokeColor(border_col)
@@ -124,18 +129,18 @@ class _CheckOptionPair(Flowable):
 
         if checked and check_col is not None:
             c.setStrokeColor(check_col)
-            c.setLineWidth(1.25)
+            c.setLineWidth(1.1)
             c.setLineCap(1)
             c.setLineJoin(1)
             p = c.beginPath()
-            p.moveTo(x + box * 0.20, by + box * 0.48)
-            p.lineTo(x + box * 0.42, by + box * 0.24)
-            p.lineTo(x + box * 0.82, by + box * 0.76)
+            p.moveTo(x + box * 0.21, by + box * 0.48)
+            p.lineTo(x + box * 0.43, by + box * 0.24)
+            p.lineTo(x + box * 0.81, by + box * 0.76)
             c.drawPath(p, stroke=1, fill=0)
 
         c.setFont(FONT_NAME, self.FONT_SIZE)
         c.setFillColor(text_col)
-        c.drawString(x + box + 3.8, by + 1.0, label)
+        c.drawString(x + box + 3.6, by + 0.9, label)
         c.restoreState()
 
     def draw(self):
@@ -143,11 +148,36 @@ class _CheckOptionPair(Flowable):
         self._draw_option(self.COL2_OFFSET, self.bad_text, checked=not self.is_ok, is_bad=True)
 
 
+class _SpacedTitle(Flowable):
+    """Dead-centered wide-tracked Chinese document title matching browser print geometry."""
+
+    def __init__(self, text: str, font_size: float = 21.0, char_gap: float = 11.0, width: float = CONTENT_WIDTH):
+        super().__init__()
+        self.chars = list(text)
+        self.font_size = font_size
+        self.char_gap = char_gap
+        self.width = width
+        self.height = 27.0
+
+    def draw(self):
+        c = self.canv
+        c.saveState()
+        c.setFont(FONT_NAME, self.font_size)
+        c.setFillColor(COLOR_INK)
+        widths = [pdfmetrics.stringWidth(ch, FONT_NAME, self.font_size) for ch in self.chars]
+        total_w = sum(widths) + self.char_gap * max(0, len(self.chars) - 1)
+        x = max(0.0, (self.width - total_w) / 2.0)
+        for ch, w in zip(self.chars, widths):
+            c.drawString(x, 1.5, ch)
+            x += w + self.char_gap
+        c.restoreState()
+
+
 class _CenteredMetaRow(Flowable):
     """Single centered horizontal metadata bar with uniform inter-item spacing."""
 
-    FONT_SIZE = 9.4
-    DEFAULT_GAP = 9 * mm
+    FONT_SIZE = 9.3
+    DEFAULT_GAP = 9.2 * mm
     MIN_GAP = 3.5 * mm
 
     def __init__(self, items: list[str], width: float = CONTENT_WIDTH):
@@ -181,7 +211,7 @@ class _SignLine(Flowable):
 
     def __init__(self, officer: str, width: float = CONTENT_WIDTH):
         super().__init__()
-        self.officer = officer or ""
+        self.officer = _clean_text(officer)
         self.width = width
         self.height = 16
 
@@ -191,13 +221,13 @@ class _SignLine(Flowable):
         c.setFont(FONT_NAME, 10)
         c.setFillColor(COLOR_INK)
         label = "值班人员："
-        line_w = 34 * mm
+        line_w = 36 * mm
         label_w = pdfmetrics.stringWidth(label, FONT_NAME, 10)
         x_end = self.width
         x_line_start = x_end - line_w
         x_label = x_line_start - label_w
         c.drawString(x_label, 4, label)
-        c.setStrokeColor(COLOR_INK)
+        c.setStrokeColor(COLOR_OUTER)
         c.setLineWidth(0.7)
         c.line(x_line_start, 2, x_end, 2)
         if self.officer:
@@ -210,18 +240,17 @@ def _build_styles(font_name: str) -> dict[str, ParagraphStyle]:
         return ParagraphStyle(name, fontName=font_name, fontSize=size, leading=leading, alignment=align, textColor=color, **kw)
 
     return {
-        "title": ps("PaperTitle", 19, 25, TA_CENTER, COLOR_INK),
-        "th": ps("PaperTh", 9.5, 13, TA_CENTER, COLOR_INK),
-        "group": ps("PaperGroup", 9.2, 13, TA_CENTER, COLOR_INK),
-        "sub": ps("PaperSub", 9.2, 12.8, TA_CENTER, COLOR_INK, wordWrap="CJK"),
-        "cell": ps("PaperCell", 9.2, 12.8, TA_LEFT, COLOR_INK, wordWrap="CJK"),
-        "events": ps("PaperEvents", 9.3, 14, TA_LEFT, COLOR_INK, wordWrap="CJK"),
+        "th": ps("PaperTh", 9.5, 13.4, TA_CENTER, COLOR_INK),
+        "group": ps("PaperGroup", 9.2, 13.2, TA_CENTER, COLOR_INK),
+        "sub": ps("PaperSub", 9.2, 13.0, TA_CENTER, COLOR_INK, wordWrap="CJK"),
+        "cell": ps("PaperCell", 9.2, 13.0, TA_LEFT, COLOR_INK, wordWrap="CJK"),
+        "events": ps("PaperEvents", 9.3, 14.2, TA_LEFT, COLOR_INK, wordWrap="CJK"),
         "small": ps("PaperSmall", 8.2, 11.8, TA_LEFT, COLOR_MUTED, wordWrap="CJK"),
-        "sec_head": ps("PaperSecHead", 9.5, 13, TA_LEFT, COLOR_INK, keepWithNext=True),
+        "sec_head": ps("PaperSecHead", 9.5, 13.4, TA_LEFT, COLOR_INK, keepWithNext=True),
     }
 
 
-def _build_header_and_meta(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> list[Any]:
+def _build_header_and_meta(d: dict[str, Any], _styles: dict[str, ParagraphStyle]) -> list[Any]:
     meta_items = [
         f"机房：{d.get('room_name') or ''}",
         _format_date_zh(d.get("inspection_date", "")),
@@ -230,10 +259,10 @@ def _build_header_and_meta(d: dict[str, Any], styles: dict[str, ParagraphStyle])
         f"温度：{d.get('outdoor_temp') or ''}",
     ]
     return [
-        Paragraph("机  房  日  志", styles["title"]),
-        Spacer(1, 3.5 * mm),
+        _SpacedTitle("机房日志", font_size=21.0, char_gap=11.0),
+        Spacer(1, 3.2 * mm),
         _CenteredMetaRow(meta_items),
-        Spacer(1, 2.5 * mm),
+        Spacer(1, 3.5 * mm),
     ]
 
 
@@ -292,10 +321,25 @@ def _build_events_cell_html(d: dict[str, Any]) -> str:
     return "".join(parts)
 
 
+def _estimate_extra_note_lines(notes: list[str], note_col_usable_w: float) -> int:
+    extra = 0
+    for note in notes:
+        txt = _clean_text(note).strip()
+        if not txt:
+            continue
+        for para in txt.splitlines():
+            w = pdfmetrics.stringWidth(para, FONT_NAME, 9.2)
+            lines = max(1, math.ceil(w / max(10.0, note_col_usable_w)))
+            extra += lines - 1
+        extra += max(0, len(txt.splitlines()) - 1)
+    return extra
+
+
 def _build_master_paper_table(d: dict[str, Any], has_photos: bool, styles: dict[str, ParagraphStyle]) -> Table:
     c, sub, g, th = styles["cell"], styles["sub"], styles["group"], styles["th"]
     rows: list[list[Any]] = [[Paragraph("检查项目", th), Paragraph("情况收集", th), "", Paragraph("备注", th)]]
     bad_rows: list[int] = []
+    all_notes: list[str] = [d.get("env_state_note") or "", d.get("power_note") or ""]
     span_cmds: list[Any] = [("SPAN", (1, 0), (2, 0)), ("SPAN", (0, 1), (0, 4)), ("SPAN", (1, 4), (2, 4))]
 
     def append_check(group_label: str, spec: tuple[str, str, str, str, str, str]):
@@ -303,6 +347,7 @@ def _build_master_paper_table(d: dict[str, Any], has_photos: bool, styles: dict[
         is_ok = val == ok_val
         if not is_ok:
             bad_rows.append(len(rows))
+        all_notes.append(note or "")
         rows.append(
             [
                 Paragraph(group_label, g) if group_label else "",
@@ -312,10 +357,10 @@ def _build_master_paper_table(d: dict[str, Any], has_photos: bool, styles: dict[
             ]
         )
 
-    # Group 1: 机房环境 (rows 1..4)
+    # Group 1: 机房环境 (rows 1..4); 湿度 starts at exact 22mm to align with col-2 checkboxes
     env_sub_tbl = Table(
         [[Paragraph(f"温度：{_esc(d.get('env_temp') or '')}", c), Paragraph(f"湿度：{_esc(d.get('env_humidity') or '')}", c)]],
-        colWidths=[25 * mm, 25 * mm],
+        colWidths=[22 * mm, 24.5 * mm],
     )
     env_sub_tbl.setStyle(
         TableStyle(
@@ -339,7 +384,7 @@ def _build_master_paper_table(d: dict[str, Any], has_photos: bool, styles: dict[
                 Paragraph(f"电表值：{_esc(d.get('power_meter') or '')}", c),
             ]
         ],
-        colWidths=[28 * mm, 28 * mm, 30 * mm],
+        colWidths=[28 * mm, 28 * mm, 29 * mm],
     )
     power_sub_tbl.setStyle(
         TableStyle(
@@ -366,26 +411,31 @@ def _build_master_paper_table(d: dict[str, Any], has_photos: bool, styles: dict[
     rows.append([Paragraph(_build_events_cell_html(d), styles["events"]), "", "", ""])
     span_cmds.append(("SPAN", (0, events_row_idx), (3, events_row_idx)))
 
+    # Dynamically compensate wrapped remark lines so single-page A4 fills symmetrically without spilling
+    extra_lines = _estimate_extra_note_lines(all_notes, 58 * mm - 12)
+    base_events_mm = 26 if has_photos else max(48, 74 - extra_lines * 4.7)
     row_heights: list[float | None] = [None] * len(rows)
-    row_heights[events_row_idx] = 24 * mm if has_photos else 64 * mm
+    row_heights[events_row_idx] = base_events_mm * mm
 
     style_cmds: list[Any] = [
-        ("INNERGRID", (0, 0), (-1, -1), 0.5, COLOR_GRID),
-        ("BOX", (0, 0), (-1, -1), 0.9, COLOR_INK),
+        ("INNERGRID", (0, 0), (-1, -1), 0.7, COLOR_GRID),
+        ("BOX", (0, 0), (-1, -1), 0.85, COLOR_OUTER),
         *span_cmds,
         ("VALIGN", (0, 0), (-1, events_row_idx - 1), "MIDDLE"),
         ("VALIGN", (0, events_row_idx), (-1, events_row_idx), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 5.5),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 5.5),
-        ("TOPPADDING", (0, 0), (-1, events_row_idx - 1), 4.6),
-        ("BOTTOMPADDING", (0, 0), (-1, events_row_idx - 1), 4.6),
-        ("TOPPADDING", (0, events_row_idx), (-1, events_row_idx), 6),
-        ("BOTTOMPADDING", (0, events_row_idx), (-1, events_row_idx), 6),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, 0), 6.0),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 6.0),
+        ("TOPPADDING", (0, 1), (-1, events_row_idx - 1), 5.4),
+        ("BOTTOMPADDING", (0, 1), (-1, events_row_idx - 1), 5.4),
+        ("TOPPADDING", (0, events_row_idx), (-1, events_row_idx), 7),
+        ("BOTTOMPADDING", (0, events_row_idx), (-1, events_row_idx), 7),
     ]
     for r_idx in bad_rows:
         style_cmds.append(("BACKGROUND", (1, r_idx), (3, r_idx), COLOR_BAD_BG))
 
-    table = Table(rows, colWidths=[30 * mm, 36 * mm, 54 * mm, 62 * mm], rowHeights=row_heights, repeatRows=1)
+    table = Table(rows, colWidths=[34.5 * mm, 38.5 * mm, 51 * mm, 58 * mm], rowHeights=row_heights, repeatRows=1)
     table.setStyle(TableStyle(style_cmds))
     return table
 
@@ -431,7 +481,7 @@ def _build_photos_flowables(photos: list[dict[str, Any]], styles: dict[str, Para
         card.setStyle(
             TableStyle(
                 [
-                    ("BOX", (0, 0), (-1, -1), 0.5, COLOR_PHOTO_BORDER),
+                    ("BOX", (0, 0), (-1, -1), 0.45, COLOR_PHOTO_BORDER),
                     ("BACKGROUND", (0, 0), (-1, -1), COLOR_PHOTO_BG),
                     ("ALIGN", (0, 0), (0, 0), "CENTER"),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
@@ -481,7 +531,7 @@ def _build_single_sheet_story(
 ) -> list[Any]:
     story = _build_header_and_meta(d, styles)
     story.append(_build_master_paper_table(d, has_photos=bool(photo_files), styles=styles))
-    story.append(Spacer(1, 5 * mm))
+    story.append(Spacer(1, 5.8 * mm))
     story.append(_SignLine(d.get("duty_officer") or ""))
     story.extend(_build_photos_flowables(photo_files, styles))
     return story
@@ -498,18 +548,18 @@ def generate_logs_pdf(
     doc = BaseDocTemplate(
         buf,
         pagesize=A4,
-        leftMargin=14 * mm,
-        rightMargin=14 * mm,
-        topMargin=14 * mm,
-        bottomMargin=14 * mm,
+        leftMargin=MARGIN_X,
+        rightMargin=MARGIN_X,
+        topMargin=MARGIN_TOP,
+        bottomMargin=MARGIN_BOTTOM,
         title=title,
         author="JF Inspection Logbook",
     )
     frame = Frame(
-        14 * mm,
-        14 * mm,
+        MARGIN_X,
+        MARGIN_BOTTOM,
         CONTENT_WIDTH,
-        A4[1] - 28 * mm,
+        A4[1] - MARGIN_TOP - MARGIN_BOTTOM,
         leftPadding=0,
         rightPadding=0,
         topPadding=0,

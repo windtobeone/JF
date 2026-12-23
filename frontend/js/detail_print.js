@@ -24,9 +24,9 @@ export async function openDetailView(logId) {
 
 function renderPaperCheckboxSvg(checked) {
   const mark = checked
-    ? `<polyline points="3.1,7.3 5.9,10.2 11.1,4.0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />`
+    ? `<polyline points="3.1,7.3 5.9,10.2 11.1,4.0" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />`
     : "";
-  return `<svg class="jf-paper-chk" viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><rect x="1.2" y="1.2" width="11.6" height="11.6" rx="1.6" fill="none" stroke="currentColor" stroke-width="${checked ? "1.35" : "1.05"}" />${mark}</svg>`;
+  return `<svg class="jf-paper-chk" viewBox="0 0 14 14" width="13" height="13" aria-hidden="true"><rect x="1.2" y="1.2" width="11.6" height="11.6" rx="1.6" fill="none" stroke="currentColor" stroke-width="${checked ? "1.35" : "1.2"}" />${mark}</svg>`;
 }
 
 function renderPaperCheckCell(val, okVal, okText, badText) {
@@ -232,7 +232,7 @@ export function buildPaperSheetHtml(d, { isBatch = false } = {}) {
   const hasPhotos = Boolean(d.photos && d.photos.length);
   return `
     <div class="jf-paper-header">
-      <h1 class="jf-paper-title">机 房 日 志</h1>
+      <h1 class="jf-paper-title">机房日志</h1>
       <div class="jf-paper-meta hig-tabular-nums">
         <span>机房：<strong>${escapeHtml(d.room_name)}</strong></span>
         <span><strong>${escapeHtml(formatDateZh(d.inspection_date))}</strong></span>
@@ -246,6 +246,12 @@ export function buildPaperSheetHtml(d, { isBatch = false } = {}) {
 
     <div class="jf-paper-table-wrap">
       <table class="jf-paper-table">
+        <colgroup>
+          <col class="jf-col-group" />
+          <col class="jf-col-sub" />
+          <col class="jf-col-val" />
+          <col class="jf-col-note" />
+        </colgroup>
         <thead>
           <tr><th>检查项目</th><th colspan="2">情况收集</th><th>备注</th></tr>
         </thead>

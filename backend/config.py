@@ -11,7 +11,7 @@ DB_PATH = Path(os.getenv("JF_DB_PATH", str(DATA_DIR / "jf_logbook.db"))).resolve
 UPLOAD_DIR = Path(os.getenv("JF_UPLOAD_DIR", str(DATA_DIR / "uploads"))).resolve()
 FRONTEND_DIR = BASE_DIR / "frontend"
 HIG_DIR = BASE_DIR / "hig"
-PDF_FONT_PATH = BASE_DIR / "backend" / "assets" / "fonts" / "wqy-microhei.ttc"
+PDF_FONT_PATH = BASE_DIR / "backend" / "assets" / "fonts" / "NotoSansSC-Regular.ttf"
 MAX_PDF_BATCH_LOGS = 100
 
 APP_VERSION = "1.3.0"
