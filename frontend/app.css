@@ -609,11 +609,45 @@ a,
 .jf-paper-sub-cell {
   width: 156px;
   font-weight: 500;
+  text-align: center;
   color: var(--hig-text-primary);
 }
 
 .jf-paper-val-cell {
   width: 220px;
+}
+
+.jf-paper-events-cell {
+  vertical-align: top !important;
+  padding: var(--hig-space-3) var(--hig-space-4) !important;
+  height: 148px;
+}
+
+.jf-paper-events-cell[data-has-photos="true"] {
+  height: 92px;
+}
+
+.jf-paper-events-label {
+  font-weight: 600;
+  color: var(--hig-text-primary);
+  margin-bottom: var(--hig-space-2);
+}
+
+.jf-paper-events-body,
+.jf-paper-events-res {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.55;
+  color: var(--hig-text-primary);
+}
+
+.jf-paper-events-res {
+  margin-top: var(--hig-space-2);
+  color: var(--hig-text-secondary);
+}
+
+.jf-mobile-events-wrap {
+  display: none;
 }
 
 .jf-paper-row-bad td:not(.jf-paper-group-cell) {
@@ -622,13 +656,33 @@ a,
 
 .jf-check-state {
   display: grid;
-  grid-template-columns: 78px 1fr;
+  grid-template-columns: 84px 1fr;
   align-items: center;
   gap: var(--hig-space-2);
 }
 
 .jf-check-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   color: var(--hig-text-tertiary);
+}
+
+.jf-paper-chk {
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.jf-paper-inline-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hig-space-2);
+}
+
+.jf-paper-inline-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--hig-space-2);
 }
 
 .jf-check-opt[data-selected="true"] {
@@ -655,8 +709,15 @@ a,
   align-items: center;
   justify-content: flex-end;
   gap: var(--hig-space-2);
-  padding-top: var(--hig-space-3);
-  border-top: 1px solid var(--hig-border-subtle);
+  padding-top: var(--hig-space-2);
+}
+
+.jf-paper-sign-line {
+  display: inline-block;
+  min-width: 120px;
+  text-align: center;
+  border-bottom: 1px solid var(--hig-text-primary);
+  padding: 0 var(--hig-space-2) 2px;
 }
 
 .jf-gallery-grid {
@@ -1346,6 +1407,10 @@ a,
     gap: var(--hig-space-3);
   }
 
+  .jf-mobile-events-wrap {
+    display: block;
+  }
+
   .jf-m-group {
     border-radius: var(--hig-radius-md);
     background-color: var(--hig-bg-subtle);
@@ -1459,12 +1524,18 @@ a,
 /* ==========================================================================
    10. Print Styles (A4 Paper-Faithful 《机房日志》 Archive)
    ========================================================================== */
+@page {
+  size: A4 portrait;
+  margin: 14mm;
+}
+
 @media print {
   .hig-sidebar,
   .hig-header,
   .jf-mobile-nav,
   .jf-editor-footer,
   .jf-paper-mobile-list,
+  .jf-mobile-events-wrap,
   .jf-no-print,
   .hig-toast-region,
   .hig-backdrop,
@@ -1476,6 +1547,8 @@ a,
   .jf-paper-table-wrap {
     display: block !important;
     overflow: visible !important;
+    border: none !important;
+    border-radius: 0 !important;
   }
 
   .hig-shell,
@@ -1494,19 +1567,113 @@ a,
     padding: 0 !important;
   }
 
+  .jf-paper-sheet {
+    gap: 3mm !important;
+  }
+
+  .jf-paper-header {
+    border-bottom: none !important;
+    padding-bottom: 0 !important;
+    gap: 2.8mm !important;
+  }
+
+  .jf-paper-title {
+    font-size: 19pt !important;
+    line-height: 1.25 !important;
+    font-weight: 500 !important;
+    letter-spacing: 0.25em !important;
+  }
+
+  .jf-paper-meta {
+    flex-wrap: nowrap !important;
+    font-size: 9.4pt !important;
+    color: var(--hig-text-primary) !important;
+  }
+
+  .jf-paper-meta strong,
+  .jf-paper-table strong {
+    font-weight: 400 !important;
+  }
+
   .jf-paper-table {
+    table-layout: fixed !important;
     min-width: 0 !important;
-    font-size: 12px;
+    width: 100% !important;
+    font-size: 9.2pt !important;
+    border: 1pt solid var(--hig-text-primary) !important;
   }
 
   .jf-paper-table th,
   .jf-paper-table td {
-    padding: 5px 8px;
-    border: 1px solid var(--hig-text-primary);
+    padding: 4.5pt 5.5pt !important;
+    border: 0.5pt solid var(--hig-text-secondary) !important;
+    background-color: var(--hig-bg-surface) !important;
+    color: var(--hig-text-primary) !important;
+  }
+
+  .jf-paper-table thead th {
+    font-weight: 500 !important;
+  }
+
+  .jf-paper-group-cell {
+    width: 16.5% !important;
+    font-weight: 400 !important;
+  }
+
+  .jf-paper-sub-cell {
+    width: 19.8% !important;
+    font-weight: 400 !important;
+  }
+
+  .jf-paper-val-cell {
+    width: 29.7% !important;
+  }
+
+  .jf-check-state {
+    grid-template-columns: 22mm 1fr !important;
+    gap: 0 !important;
+  }
+
+  .jf-check-opt[data-selected="true"] {
+    font-weight: 400 !important;
+  }
+
+  .jf-paper-chk {
+    width: 8.6pt !important;
+    height: 8.6pt !important;
+  }
+
+  .jf-paper-row-bad td:not(.jf-paper-group-cell) {
+    background-color: var(--hig-destructive-subtle) !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .jf-paper-events-cell {
+    height: 64mm !important;
+    padding: 6pt 5.5pt !important;
+  }
+
+  .jf-paper-events-cell[data-has-photos="true"] {
+    height: 24mm !important;
+  }
+
+  .jf-paper-events-label {
+    font-weight: 400 !important;
+  }
+
+  .jf-paper-sign {
+    padding-top: 2mm !important;
+    font-size: 10pt !important;
+  }
+
+  .jf-paper-sign-line {
+    min-width: 34mm !important;
+    font-weight: 400 !important;
   }
 
   .jf-gallery-grid {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(2, 1fr) !important;
     page-break-inside: avoid;
   }
 

@@ -1,4 +1,4 @@
-"""Pure-Python A4 PDF generator for clean Web Admin HIG styled 《机房巡检日志》 archives."""
+"""Pure-Python A4 PDF generator matching the official paper 《机房日志》 template 1:1."""
 
 from __future__ import annotations
 
@@ -36,21 +36,14 @@ FONT_NAME = "WQYMicroHei"
 _FONT_LOCK = Lock()
 _FONT_REGISTERED = False
 
-# Web Admin HIG Palette (clean neutral surfaces + calm sky-blue accent)
-COLOR_ACCENT = colors.HexColor("#2B7DE9")
-COLOR_TEXT = colors.HexColor("#1D1D1F")
-COLOR_SECONDARY = colors.HexColor("#6E6E73")
-COLOR_MUTED = colors.HexColor("#86868B")
-COLOR_BORDER = colors.HexColor("#E5E7EB")
-COLOR_BORDER_OUTER = colors.HexColor("#D1D5DB")
-COLOR_SUBTLE_BG = colors.HexColor("#F5F5F7")
-COLOR_HEADER_BG = colors.HexColor("#F2F4F7")
+COLOR_INK = colors.HexColor("#1D1D1F")
+COLOR_GRID = colors.HexColor("#374151")
+COLOR_MUTED = colors.HexColor("#6E6E73")
+COLOR_UNCHECKED_BOX = colors.HexColor("#4B5563")
 COLOR_BAD_BG = colors.HexColor("#FEF2F2")
 COLOR_BAD_TEXT = colors.HexColor("#D92D20")
-COLOR_BAD_BORDER = colors.HexColor("#FCA5A5")
-COLOR_OK_BG = colors.HexColor("#ECFDF3")
-COLOR_OK_TEXT = colors.HexColor("#16803C")
-COLOR_OK_BORDER = colors.HexColor("#86EFAC")
+COLOR_PHOTO_BG = colors.HexColor("#F8FAFC")
+COLOR_PHOTO_BORDER = colors.HexColor("#CBD5E1")
 
 CONTENT_WIDTH = 182 * mm
 
@@ -79,41 +72,23 @@ def _esc(val: Any) -> str:
 def _format_date_zh(date_str: str) -> str:
     parts = (date_str or "").split("-")
     if len(parts) == 3:
-        return f"{parts[0]}年{parts[1]}月{parts[2]}日"
+        return f"{parts[0]} 年 {parts[1]} 月 {parts[2]} 日"
     return date_str or ""
 
 
 def _format_display_dt(iso_str: str | None) -> str:
-    """Format ISO-8601 timestamp into clean 'YYYY-MM-DD HH:MM' without timezone noise."""
     raw = (iso_str or "").strip()
     if not raw:
-        return "-"
+        return ""
     m = re.match(r"^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})", raw)
-    if m:
-        return f"{m.group(1)} {m.group(2)}"
-    return raw.replace("T", " ")[:16]
-
-
-class _AccentBar(Flowable):
-    """Top HIG sky-blue accent rule aligned exactly with content margins."""
-
-    def __init__(self, width: float = CONTENT_WIDTH, height: float = 2.4):
-        super().__init__()
-        self.width = width
-        self.height = height
-
-    def draw(self):
-        self.canv.saveState()
-        self.canv.setFillColor(COLOR_ACCENT)
-        self.canv.roundRect(0, 0, self.width, self.height, self.height / 2, stroke=0, fill=1)
-        self.canv.restoreState()
+    return f"{m.group(1)} {m.group(2)}" if m else raw.replace("T", " ")[:16]
 
 
 class _CheckOptionPair(Flowable):
-    """Two vertically-aligned vector checkbox options (fixed left/right column offsets)."""
+    """Two ruler-aligned vector checkbox options (Option B: normal left, abnormal right)."""
 
     COL2_OFFSET = 22 * mm
-    BOX_SIZE = 8.6
+    BOX_SIZE = 8.4
     FONT_SIZE = 9.2
 
     def __init__(self, ok_text: str, bad_text: str, is_ok: bool):
@@ -122,7 +97,7 @@ class _CheckOptionPair(Flowable):
         self.bad_text = bad_text
         self.is_ok = is_ok
         self.width = 48 * mm
-        self.height = 12.5
+        self.height = 12.2
 
     def _draw_option(self, x: float, label: str, checked: bool, is_bad: bool) -> None:
         c = self.canv
@@ -130,23 +105,19 @@ class _CheckOptionPair(Flowable):
         by = (self.height - box) / 2.0
 
         if checked and is_bad:
-            border_col, fill_col, check_col, text_col = COLOR_BAD_TEXT, COLOR_BAD_BG, COLOR_BAD_TEXT, COLOR_BAD_TEXT
+            border_col, check_col, text_col = COLOR_BAD_TEXT, COLOR_BAD_TEXT, COLOR_BAD_TEXT
             stroke_w = 0.95
         elif checked:
-            border_col, fill_col, check_col, text_col = COLOR_OK_TEXT, COLOR_OK_BG, COLOR_OK_TEXT, COLOR_TEXT
-            stroke_w = 0.95
+            border_col, check_col, text_col = COLOR_INK, COLOR_INK, COLOR_INK
+            stroke_w = 0.9
         else:
-            border_col, fill_col, check_col, text_col = colors.HexColor("#B0B7C3"), None, None, colors.HexColor("#9CA3AF")
-            stroke_w = 0.75
+            border_col, check_col, text_col = COLOR_UNCHECKED_BOX, None, COLOR_MUTED
+            stroke_w = 0.65
 
         c.saveState()
         c.setStrokeColor(border_col)
         c.setLineWidth(stroke_w)
-        if fill_col is not None:
-            c.setFillColor(fill_col)
-            c.roundRect(x, by, box, box, 1.4, stroke=1, fill=1)
-        else:
-            c.roundRect(x, by, box, box, 1.4, stroke=1, fill=0)
+        c.roundRect(x, by, box, box, 1.0, stroke=1, fill=0)
 
         if checked and check_col is not None:
             c.setStrokeColor(check_col)
@@ -154,14 +125,14 @@ class _CheckOptionPair(Flowable):
             c.setLineCap(1)
             c.setLineJoin(1)
             p = c.beginPath()
-            p.moveTo(x + box * 0.22, by + box * 0.48)
-            p.lineTo(x + box * 0.43, by + box * 0.25)
-            p.lineTo(x + box * 0.80, by + box * 0.74)
+            p.moveTo(x + box * 0.20, by + box * 0.48)
+            p.lineTo(x + box * 0.42, by + box * 0.24)
+            p.lineTo(x + box * 0.82, by + box * 0.76)
             c.drawPath(p, stroke=1, fill=0)
 
         c.setFont(FONT_NAME, self.FONT_SIZE)
         c.setFillColor(text_col)
-        c.drawString(x + box + 4.2, by + 1.1, label)
+        c.drawString(x + box + 3.8, by + 1.0, label)
         c.restoreState()
 
     def draw(self):
@@ -169,96 +140,87 @@ class _CheckOptionPair(Flowable):
         self._draw_option(self.COL2_OFFSET, self.bad_text, checked=not self.is_ok, is_bad=True)
 
 
+class _SignLine(Flowable):
+    """Right-aligned paper sign-off line: '值班人员：___系统管理员___'."""
+
+    def __init__(self, officer: str, width: float = CONTENT_WIDTH):
+        super().__init__()
+        self.officer = officer or ""
+        self.width = width
+        self.height = 16
+
+    def draw(self):
+        c = self.canv
+        c.saveState()
+        c.setFont(FONT_NAME, 10)
+        c.setFillColor(COLOR_INK)
+        label = "值班人员："
+        line_w = 34 * mm
+        label_w = pdfmetrics.stringWidth(label, FONT_NAME, 10)
+        x_end = self.width
+        x_line_start = x_end - line_w
+        x_label = x_line_start - label_w
+        c.drawString(x_label, 4, label)
+        c.setStrokeColor(COLOR_INK)
+        c.setLineWidth(0.7)
+        c.line(x_line_start, 2, x_end, 2)
+        if self.officer:
+            c.drawCentredString(x_line_start + line_w / 2, 4.5, self.officer)
+        c.restoreState()
+
+
 def _build_styles(font_name: str) -> dict[str, ParagraphStyle]:
-    def ps(name: str, size: float, leading: float, align: int = TA_LEFT, color: colors.Color = COLOR_TEXT, **kw):
+    def ps(name: str, size: float, leading: float, align: int = TA_LEFT, color: colors.Color = COLOR_INK, **kw):
         return ParagraphStyle(name, fontName=font_name, fontSize=size, leading=leading, alignment=align, textColor=color, **kw)
 
     return {
-        "title": ps("TitleHIG", 18.5, 24, TA_CENTER, COLOR_TEXT),
-        "meta_label": ps("MetaLabelHIG", 7.8, 10.5, TA_LEFT, COLOR_MUTED),
-        "meta_val": ps("MetaValHIG", 9.3, 13, TA_LEFT, COLOR_TEXT, wordWrap="CJK"),
-        "th": ps("ThHIG", 9, 12, TA_LEFT, COLOR_SECONDARY),
-        "th_center": ps("ThCenterHIG", 9, 12, TA_CENTER, COLOR_SECONDARY),
-        "group": ps("GroupHIG", 9, 12.5, TA_CENTER, COLOR_TEXT),
-        "cell": ps("CellHIG", 9.2, 13, TA_LEFT, COLOR_TEXT, wordWrap="CJK"),
-        "small": ps("SmallHIG", 8.3, 12, TA_LEFT, COLOR_SECONDARY, wordWrap="CJK"),
-        "sign_right": ps("SignRightHIG", 9.2, 13, TA_RIGHT, COLOR_TEXT),
-        "sec_head": ps("SecHeadHIG", 9.5, 13, TA_LEFT, COLOR_TEXT, keepWithNext=True),
+        "title": ps("PaperTitle", 19, 25, TA_CENTER, COLOR_INK),
+        "meta_left": ps("PaperMetaL", 9.4, 13, TA_LEFT, COLOR_INK),
+        "meta_center": ps("PaperMetaC", 9.4, 13, TA_CENTER, COLOR_INK),
+        "meta_right": ps("PaperMetaR", 9.4, 13, TA_RIGHT, COLOR_INK),
+        "th": ps("PaperTh", 9.5, 13, TA_CENTER, COLOR_INK),
+        "group": ps("PaperGroup", 9.2, 13, TA_CENTER, COLOR_INK),
+        "sub": ps("PaperSub", 9.2, 12.8, TA_CENTER, COLOR_INK, wordWrap="CJK"),
+        "cell": ps("PaperCell", 9.2, 12.8, TA_LEFT, COLOR_INK, wordWrap="CJK"),
+        "events": ps("PaperEvents", 9.3, 14, TA_LEFT, COLOR_INK, wordWrap="CJK"),
+        "small": ps("PaperSmall", 8.2, 11.8, TA_LEFT, COLOR_MUTED, wordWrap="CJK"),
+        "sec_head": ps("PaperSecHead", 9.5, 13, TA_LEFT, COLOR_INK, keepWithNext=True),
     }
 
 
 def _build_header_and_meta(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> list[Any]:
-    room_loc = f"（{d['room_location']}）" if d.get("room_location") else ""
-    room_str = f"{d.get('room_name', '')}{room_loc}"
-    date_str = f"{_format_date_zh(d.get('inspection_date', ''))}  {d.get('weekday', '')}"
-    shift_str = f"{d.get('inspection_time', '')} · {d.get('shift_label', '')}"
+    room_str = d.get("room_name") or ""
+    date_str = _format_date_zh(d.get("inspection_date", ""))
+    wk_str = d.get("weekday") or ""
+    weather_str = d.get("weather") or ""
+    temp_str = d.get("outdoor_temp") or ""
 
-    def kv_cell(label: str, val: str) -> list[Any]:
-        return [Paragraph(label, styles["meta_label"]), Paragraph(_esc(val or "未填"), styles["meta_val"])]
-
-    meta_rows = [
-        [kv_cell("机房位置", room_str), kv_cell("巡检日期", date_str), kv_cell("巡检时间 / 班次", shift_str)],
-        [
-            kv_cell("天气情况", d.get("weather") or "未填"),
-            kv_cell("室外温度", d.get("outdoor_temp") or "未填"),
-            kv_cell("值班人员", d.get("duty_officer") or "-"),
-        ],
+    meta_row = [
+        Paragraph(f"机房：{_esc(room_str)}", styles["meta_left"]),
+        Paragraph(_esc(date_str), styles["meta_center"]),
+        Paragraph(_esc(wk_str), styles["meta_center"]),
+        Paragraph(f"天气：{_esc(weather_str)}", styles["meta_center"]),
+        Paragraph(f"温度：{_esc(temp_str)}", styles["meta_right"]),
     ]
-    meta_tbl = Table(meta_rows, colWidths=[64 * mm, 64 * mm, 54 * mm])
+    meta_tbl = Table([meta_row], colWidths=[42 * mm, 48 * mm, 24 * mm, 36 * mm, 32 * mm])
     meta_tbl.setStyle(
         TableStyle(
             [
-                ("ROUNDEDCORNERS", [6, 6, 6, 6]),
-                ("BACKGROUND", (0, 0), (-1, -1), COLOR_SUBTLE_BG),
-                ("BOX", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
-                ("LINEBELOW", (0, 0), (-1, 0), 0.4, COLOR_BORDER),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-                ("TOPPADDING", (0, 0), (-1, -1), 5.5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5.5),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 1),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 1),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
             ]
         )
     )
 
     return [
-        _AccentBar(),
-        Spacer(1, 4 * mm),
-        Paragraph("机 房 巡 检 日 志", styles["title"]),
-        Spacer(1, 4 * mm),
+        Paragraph("机  房  日  志", styles["title"]),
+        Spacer(1, 3.5 * mm),
         meta_tbl,
-        Spacer(1, 3.8 * mm),
+        Spacer(1, 2.5 * mm),
     ]
-
-
-def _build_resolution_flowable(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> Table | None:
-    if int(d.get("abnormal_count") or 0) <= 0:
-        return None
-    is_resolved = d.get("resolution_status") == "resolved"
-    items_str = "、".join(d.get("abnormal_items") or [])
-    if is_resolved:
-        head = f"异常已闭环 · 处理人：{_esc(d.get('resolved_by_name') or '值班员')} · {_esc(_format_display_dt(d.get('resolved_at')))}"
-        bg, fg, border = COLOR_OK_BG, "#16803C", COLOR_OK_BORDER
-    else:
-        head = f"异常待闭环 · 共 {d['abnormal_count']} 项异常（{_esc(items_str)}）"
-        bg, fg, border = COLOR_BAD_BG, "#D92D20", COLOR_BAD_BORDER
-    note = f"<br/>处理说明：{_esc(d.get('resolution_note'))}" if d.get("resolution_note") else ""
-    p = Paragraph(f'<font color="{fg}">{head}</font>{note}', styles["small"])
-    tbl = Table([[p]], colWidths=[CONTENT_WIDTH])
-    tbl.setStyle(
-        TableStyle(
-            [
-                ("ROUNDEDCORNERS", [5, 5, 5, 5]),
-                ("BACKGROUND", (0, 0), (-1, -1), bg),
-                ("BOX", (0, 0), (-1, -1), 0.6, border),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ]
-        )
-    )
-    return tbl
 
 
 def _paper_check_groups(d: dict[str, Any]) -> list[tuple[str, list[tuple[str, str, str, str, str, str]]]]:
@@ -300,9 +262,25 @@ def _paper_check_groups(d: dict[str, Any]) -> list[tuple[str, list[tuple[str, st
     ]
 
 
-def _build_paper_table(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> Table:
-    c, g, th, thc = styles["cell"], styles["group"], styles["th"], styles["th_center"]
-    rows: list[list[Any]] = [[Paragraph("检查项目", thc), Paragraph("情况收集", th), "", Paragraph("备注", th)]]
+def _build_events_cell_html(d: dict[str, Any]) -> str:
+    parts = ["重要事件记载："]
+    events_raw = (d.get("important_events") or "").strip()
+    if events_raw:
+        parts.append("<br/>" + _esc(events_raw).replace("\n", "<br/>"))
+    if int(d.get("abnormal_count") or 0) > 0:
+        if d.get("resolution_status") == "resolved":
+            who = _esc(d.get("resolved_by_name") or "值班员")
+            when = _esc(_format_display_dt(d.get("resolved_at")))
+            note = f" — {_esc(d.get('resolution_note'))}" if d.get("resolution_note") else ""
+            parts.append(f"<br/><br/>【异常已闭环】处理人：{who}（{when}）{note}")
+        elif d.get("resolution_note"):
+            parts.append(f"<br/><br/>【异常跟进】{_esc(d.get('resolution_note'))}")
+    return "".join(parts)
+
+
+def _build_master_paper_table(d: dict[str, Any], has_photos: bool, styles: dict[str, ParagraphStyle]) -> Table:
+    c, sub, g, th = styles["cell"], styles["sub"], styles["group"], styles["th"]
+    rows: list[list[Any]] = [[Paragraph("检查项目", th), Paragraph("情况收集", th), "", Paragraph("备注", th)]]
     bad_rows: list[int] = []
     span_cmds: list[Any] = [("SPAN", (1, 0), (2, 0)), ("SPAN", (0, 1), (0, 4)), ("SPAN", (1, 4), (2, 4))]
 
@@ -314,51 +292,86 @@ def _build_paper_table(d: dict[str, Any], styles: dict[str, ParagraphStyle]) -> 
         rows.append(
             [
                 Paragraph(group_label, g) if group_label else "",
-                Paragraph(_esc(item_label), c),
+                Paragraph(_esc(item_label), sub),
                 _CheckOptionPair(ok_t, bad_t, is_ok=is_ok),
                 Paragraph(_esc(note or ""), c),
             ]
         )
 
     # Group 1: 机房环境 (rows 1..4)
-    env_read = (
-        f'<font color="#6E6E73">温度：</font>{_esc(d.get("env_temp") or "-")}'
-        f'&nbsp;&nbsp;&nbsp;&nbsp;<font color="#6E6E73">湿度：</font>{_esc(d.get("env_humidity") or "-")}'
+    env_sub_tbl = Table(
+        [[Paragraph(f"温度：{_esc(d.get('env_temp') or '')}", c), Paragraph(f"湿度：{_esc(d.get('env_humidity') or '')}", c)]],
+        colWidths=[25 * mm, 25 * mm],
     )
-    rows.append([Paragraph("机房环境", g), Paragraph("机房环境状态", c), Paragraph(env_read, c), Paragraph(_esc(d.get("env_state_note") or ""), c)])
+    env_sub_tbl.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ]
+        )
+    )
+    rows.append([Paragraph("机房环境", g), Paragraph("机房环境状态", sub), env_sub_tbl, Paragraph(_esc(d.get("env_state_note") or ""), c)])
     append_check("", ("机房清洁情况", d.get("env_clean", "clean"), "clean", "干净", "不干净", d.get("env_clean_note", "")))
     append_check("", ("重要报警信息", d.get("env_alarm", "none"), "none", "无", "有", d.get("env_alarm_note", "")))
-    power_read = (
-        f'<font color="#6E6E73">供电电压：</font>{_esc(d.get("power_voltage") or "-")}'
-        f'&nbsp;&nbsp;&nbsp;&nbsp;<font color="#6E6E73">供电电流：</font>{_esc(d.get("power_current") or "-")}'
-        f'&nbsp;&nbsp;&nbsp;&nbsp;<font color="#6E6E73">电表值：</font>{_esc(d.get("power_meter") or "-")}'
+    power_sub_tbl = Table(
+        [
+            [
+                Paragraph(f"供电电压：{_esc(d.get('power_voltage') or '')}", c),
+                Paragraph(f"供电电流：{_esc(d.get('power_current') or '')}", c),
+                Paragraph(f"电表值：{_esc(d.get('power_meter') or '')}", c),
+            ]
+        ],
+        colWidths=[28 * mm, 28 * mm, 30 * mm],
     )
-    rows.append(["", Paragraph(power_read, c), "", Paragraph(_esc(d.get("power_note") or ""), c)])
+    power_sub_tbl.setStyle(
+        TableStyle(
+            [
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ]
+        )
+    )
+    rows.append(["", power_sub_tbl, "", Paragraph(_esc(d.get("power_note") or ""), c)])
 
-    # Groups 2..5
+    # Groups 2..5 (rows 5..18)
     for grp_title, specs in _paper_check_groups(d):
         start_idx = len(rows)
         for i, spec in enumerate(specs):
             append_check(grp_title if i == 0 else "", spec)
         span_cmds.append(("SPAN", (0, start_idx), (0, len(rows) - 1)))
 
+    # Row 19: Embedded 重要事件记载 spanning all 4 columns inside the same master frame
+    events_row_idx = len(rows)
+    rows.append([Paragraph(_build_events_cell_html(d), styles["events"]), "", "", ""])
+    span_cmds.append(("SPAN", (0, events_row_idx), (3, events_row_idx)))
+
+    row_heights: list[float | None] = [None] * len(rows)
+    row_heights[events_row_idx] = 24 * mm if has_photos else 64 * mm
+
     style_cmds: list[Any] = [
-        ("INNERGRID", (0, 0), (-1, -1), 0.45, COLOR_BORDER),
-        ("BOX", (0, 0), (-1, -1), 0.7, COLOR_BORDER_OUTER),
-        ("LINEBELOW", (0, 0), (-1, 0), 0.7, COLOR_BORDER_OUTER),
-        ("BACKGROUND", (0, 0), (-1, 0), COLOR_HEADER_BG),
-        ("BACKGROUND", (0, 1), (0, -1), COLOR_SUBTLE_BG),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, COLOR_GRID),
+        ("BOX", (0, 0), (-1, -1), 0.9, COLOR_INK),
         *span_cmds,
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-        ("TOPPADDING", (0, 0), (-1, -1), 5.0),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5.0),
+        ("VALIGN", (0, 0), (-1, events_row_idx - 1), "MIDDLE"),
+        ("VALIGN", (0, events_row_idx), (-1, events_row_idx), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5.5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5.5),
+        ("TOPPADDING", (0, 0), (-1, events_row_idx - 1), 4.6),
+        ("BOTTOMPADDING", (0, 0), (-1, events_row_idx - 1), 4.6),
+        ("TOPPADDING", (0, events_row_idx), (-1, events_row_idx), 6),
+        ("BOTTOMPADDING", (0, events_row_idx), (-1, events_row_idx), 6),
     ]
     for r_idx in bad_rows:
         style_cmds.append(("BACKGROUND", (1, r_idx), (3, r_idx), COLOR_BAD_BG))
 
-    table = Table(rows, colWidths=[31 * mm, 35 * mm, 54 * mm, 62 * mm], repeatRows=1)
+    table = Table(rows, colWidths=[30 * mm, 36 * mm, 54 * mm, 62 * mm], rowHeights=row_heights, repeatRows=1)
     table.setStyle(TableStyle(style_cmds))
     return table
 
@@ -404,15 +417,14 @@ def _build_photos_flowables(photos: list[dict[str, Any]], styles: dict[str, Para
         card.setStyle(
             TableStyle(
                 [
-                    ("ROUNDEDCORNERS", [5, 5, 5, 5]),
-                    ("BOX", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
-                    ("BACKGROUND", (0, 0), (-1, -1), COLOR_SUBTLE_BG),
+                    ("BOX", (0, 0), (-1, -1), 0.5, COLOR_PHOTO_BORDER),
+                    ("BACKGROUND", (0, 0), (-1, -1), COLOR_PHOTO_BG),
                     ("ALIGN", (0, 0), (0, 0), "CENTER"),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                    ("TOPPADDING", (0, 0), (-1, -1), 4),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
                 ]
             )
         )
@@ -448,99 +460,24 @@ def _build_photos_flowables(photos: list[dict[str, Any]], styles: dict[str, Para
     ]
 
 
-def _build_events_and_signoff(
-    d: dict[str, Any],
-    has_photos: bool,
-    has_resolution: bool,
-    styles: dict[str, ParagraphStyle],
-) -> list[Any]:
-    events_raw = (d.get("important_events") or "").strip()
-    events_html = (
-        _esc(events_raw).replace("\n", "<br/>")
-        if events_raw
-        else '<font color="#86868B">无重要异常事件。</font>'
-    )
-    body_min_h = None
-    if not has_photos:
-        body_min_h = 20 * mm if has_resolution else 32 * mm
-
-    events_tbl = Table(
-        [[Paragraph("重要事件记载", styles["sec_head"])], [Paragraph(events_html, styles["cell"])]],
-        colWidths=[CONTENT_WIDTH],
-        rowHeights=[None, body_min_h],
-    )
-    events_tbl.setStyle(
-        TableStyle(
-            [
-                ("ROUNDEDCORNERS", [6, 6, 6, 6]),
-                ("BOX", (0, 0), (-1, -1), 0.6, COLOR_BORDER_OUTER),
-                ("BACKGROUND", (0, 0), (0, 0), COLOR_HEADER_BG),
-                ("BACKGROUND", (0, 1), (0, 1), colors.white),
-                ("LINEBELOW", (0, 0), (0, 0), 0.5, COLOR_BORDER),
-                ("VALIGN", (0, 1), (0, 1), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ("TOPPADDING", (0, 0), (-1, -1), 5.5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-            ]
-        )
-    )
-
-    sign_tbl = Table(
-        [
-            [
-                Paragraph(
-                    f"值班人员：{_esc(d.get('duty_officer', ''))}&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;复核签字：______________",
-                    styles["sign_right"],
-                )
-            ]
-        ],
-        colWidths=[CONTENT_WIDTH],
-    )
-    sign_tbl.setStyle(
-        TableStyle(
-            [
-                ("LINEABOVE", (0, 0), (-1, 0), 0.5, COLOR_BORDER),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 7),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-            ]
-        )
-    )
-    return [Spacer(1, 4 * mm), events_tbl, Spacer(1, 5 * mm), sign_tbl]
-
-
 def _build_single_sheet_story(
     d: dict[str, Any],
     photo_files: list[dict[str, Any]],
     styles: dict[str, ParagraphStyle],
 ) -> list[Any]:
     story = _build_header_and_meta(d, styles)
-    res_box = _build_resolution_flowable(d, styles)
-    if res_box is not None:
-        story.append(res_box)
-        story.append(Spacer(1, 3.2 * mm))
-
-    story.append(_build_paper_table(d, styles))
-    story.extend(
-        _build_events_and_signoff(
-            d,
-            has_photos=bool(photo_files),
-            has_resolution=res_box is not None,
-            styles=styles,
-        )
-    )
+    story.append(_build_master_paper_table(d, has_photos=bool(photo_files), styles=styles))
+    story.append(Spacer(1, 5 * mm))
+    story.append(_SignLine(d.get("duty_officer") or ""))
     story.extend(_build_photos_flowables(photo_files, styles))
     return story
 
 
 def generate_logs_pdf(
     entries: list[tuple[dict[str, Any], list[dict[str, Any]]]],
-    title: str = "机房巡检手账",
+    title: str = "机房日志",
 ) -> bytes:
-    """Render one or multiple inspection logs into a clean A4 PDF byte buffer."""
+    """Render one or multiple inspection logs into standard A4 《机房日志》 PDF bytes."""
     font_name = ensure_cjk_font()
     styles = _build_styles(font_name)
     buf = io.BytesIO()
@@ -549,16 +486,16 @@ def generate_logs_pdf(
         pagesize=A4,
         leftMargin=14 * mm,
         rightMargin=14 * mm,
-        topMargin=13 * mm,
-        bottomMargin=13 * mm,
+        topMargin=14 * mm,
+        bottomMargin=14 * mm,
         title=title,
         author="JF Inspection Logbook",
     )
     frame = Frame(
         14 * mm,
-        13 * mm,
+        14 * mm,
         CONTENT_WIDTH,
-        A4[1] - 26 * mm,
+        A4[1] - 28 * mm,
         leftPadding=0,
         rightPadding=0,
         topPadding=0,

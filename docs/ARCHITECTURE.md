@@ -224,11 +224,11 @@
 | `GET` | `/api/logs/calendar` *(v1.1.0)* | 登录 | `month=YYYY-MM`, `room_id?` | `200 { month, room_id, days: { "YYYY-MM-DD": { count, abnormal_count, pending_count, resolved_count, latest_log_id } } }` |
 | `GET` | `/api/logs/trends` *(v1.1.0)* | 登录 | `month=YYYY-MM`（可选）, `room_id?` | `200 { month, room_id, points: [{ date, time, room_id, room_name, env_temp, env_humidity, power_meter, power_delta, abnormal_count }] }` |
 | `GET` | `/api/logs/batch-print` *(v1.1.0)* | 登录 | `month=YYYY-MM`, `room_id?`, `status`, `q`, `order=asc\|desc` | `200 { month, room_id, total, items: LogDetail[] }`（上限 100 篇/次） |
-| `GET` | `/api/logs/batch-export.pdf` *(v1.3.2)* | 登录 | `month=YYYY-MM`, `room_id?`, `status`, `q`, `order=asc\|desc` | `200 application/pdf`（整月/筛选标准 A4 多页装订 PDF，含页码与附图，上限 100 篇/次；无数据时返回 `404`） |
+| `GET` | `/api/logs/batch-export.pdf` *(v1.3.2)* | 登录 | `month=YYYY-MM`, `room_id?`, `status`, `q`, `order=asc\|desc` | `200 application/pdf`（整月/筛选 1:1 官方纸质《机房日志》标准 A4 多页装订 PDF，含附图，上限 100 篇/次；无数据时返回 `404`） |
 | `GET` | `/api/logs/export.csv` | 登录 | `month`, `room_id?`, `status`, `q` | `200 text/csv; charset=utf-8`（含 UTF-8 BOM + 机房位置列 + 闭环状态列） |
 | `POST` | `/api/logs` | 登录 | `LogPayload`（含 `room_id`） | `201 LogDetail` |
 | `GET` | `/api/logs/{id}` | 登录 | - | `200 LogDetail` |
-| `GET` | `/api/logs/{id}/export.pdf` *(v1.3.2)* | 登录 | - | `200 application/pdf`（单篇标准 A4《机房日志》PDF，含完整四列表格、异常高亮、闭环记录与现场照片） |
+| `GET` | `/api/logs/{id}/export.pdf` *(v1.3.2)* | 登录 | - | `200 application/pdf`（单篇 1:1 官方纸质《机房日志》标准 A4 PDF，与桌面浏览器打印排版完全统一） |
 | `PUT` | `/api/logs/{id}` | 创建人（限提交当天）或管理员 | `LogPayload`（含 `room_id`） | `200 LogDetail` |
 | `POST` | `/api/logs/{id}/resolve` *(v1.1.0)* | 登录（支持跨天闭环） | `{ status: "pending"\|"resolved", note: str }` | `200 LogDetail`（仅 `abnormal_count > 0` 的日志可操作） |
 | `DELETE` | `/api/logs/{id}` | 创建人（限提交当天）或管理员 | - | `200 { "ok": true }`（同步删除磁盘照片） |
@@ -262,7 +262,7 @@
      - 底部主导航栏（`巡检手账` / `+ 新增巡检` / `我的账号`）仅在一级视图（`journal`、`rooms`、`users`）显示；进入二级任务视图（`editor`、`detail`、`print`）通过 `body[data-view]` 自动隐藏主导航栏，释放竖屏阅读空间并避免填表页误触跳出。填表页操作区（左对齐 `[保存日志] [取消]`）在移动端升级为底部吸顶毛玻璃动作条并适配安全区；`.jf-mobile-tab-primary` 在任何状态下均锁定 `--hig-text-on-accent` 保持高对比度。
      - **极简首屏与按需异常提醒**：主页不放置重复的静态 KPI 卡片，仅在当前筛选范围内存在待闭环异常（`pending_count > 0`）时动态展示一条可一键筛选的待闭环提醒横幅，正常状态下零额外占屏。
      - **手账/表格切换与紧凑筛选**：手机端隐藏 9 列宽的 PC 表格切换器（`.jf-desktop-only`），固定展示手账卡片时间轴；筛选栏在 `< 768px` 收紧为 2 列网格以减少首屏纵向占用。
-     - **全端标准 A4 PDF 打印与归档**：针对夸克/微信等国产手机浏览器屏蔽 `window.print()` 的问题，单篇详情与整月批量打印页统一提供 **`导出 A4 PDF`**（直连服务端纯 Python ReportLab 导出标准 A4 PDF，100% 兼容手机下载/无线打印/微信转发）；原 `window.print()` 标记为 `.jf-desktop-only` 供电脑端直打使用。
+     - **全端统一 1:1 官方纸质《机房日志》A4 模板**：桌面浏览器打印（`@media print`）与服务端 ReportLab A4 PDF 导出（`/api/logs/{id}/export.pdf` & `/api/logs/batch-export.pdf`）共享同一份官方纸质单模板（居中标题 `机 房 日 志`、单行精简元信息去除具体时分与班次括号、外框闭合四列表格并将「重要事件记载：」内嵌为底行、双列左正常/右异常垂直对齐的矢量方框勾选、右下角单一下划线「值班人员」签字、打印自动隐藏“未上传现场照片”提示与交互式异常状态条，统一 `A4` 纸幅 `14mm` 页边距）；手机端一键 `导出 A4 PDF` 规避夸克/微信屏蔽 `window.print()` 的问题，原 `window.print()` 标记为 `.jf-desktop-only` 供电脑端直打使用。
    - **日志详情移动端零横向滚动**：PC 端（`>= 768px`）与 `@media print`（单篇/批量 A4 打印）完整保留纸质《机房日志》四列表格；手机端（`< 768px` 屏幕态）自动切换为**零横向滚动的竖向分组清单**（按五大模块使用 `--hig-bg-subtle` 分块、环境/电力采用 2 列紧凑读数网格、16 项状态左名右徽章 + 异常行淡红高亮 + 备注自动换行），彻底避免横向拖动与系统边缘返回手势冲突。
    - 打印样式 `@media print` 区分单篇打印与月度批量打印（`body[data-print-mode="batch"]`），批量模式每篇日志末尾强制分页装订。
 
